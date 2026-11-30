@@ -803,7 +803,19 @@ class BCC_Login_Settings_Provider {
                 delete_option( $legacy_option );
             }
 
-            // Remove expired transients, e.g. the oidc_* tokens of ended sessions. WP does this daily via WP-Cron,
+            // Remove the tokens that older versions of this plugin stored in plain text (oidc_* transients).
+            $legacy_tokens_deleted = BCC_Login_Cleanup::delete_legacy_token_transients();
+
+            if ( false === $legacy_tokens_deleted ) {
+                add_settings_error(
+                    'subscribers_deleted',
+                    'legacy_tokens_not_deleted',
+                    __( 'Not all tokens stored by older versions of BCC Login could be deleted.', 'bcc-login' ),
+                    'error'
+                );
+            }
+
+            // Remove expired transients, e.g. the sealed tokens of ended sessions. WP does this daily via WP-Cron,
             // but skips the database when an object cache is in use, so force it here.
             delete_expired_transients( true );
 
@@ -859,6 +871,11 @@ class BCC_Login_Settings_Provider {
             }
 
             $messages[] = sprintf( __( 'Removed %d OpenID Connect Generic options.', 'bcc-login' ), count( $legacy_options ) );
+
+            if ( false !== $legacy_tokens_deleted ) {
+                $messages[] = sprintf( __( 'Removed %d rows of tokens stored by older versions of BCC Login.', 'bcc-login' ), $legacy_tokens_deleted );
+            }
+
             $messages[] = __( 'Removed expired transients.', 'bcc-login' );
 
             add_settings_error(

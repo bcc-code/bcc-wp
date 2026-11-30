@@ -1,0 +1,211 @@
+<?php
+
+/**
+ * Stores the access and ID tokens of each login sealed, so the database, the object cache and their backups never
+ * hold a token anyone can read.
+ *
+ * The tokens are encrypted with a key derived from the random session token in the visitor's WordPress login cookie
+ * (wordpress_logged_in_*) and the site's AUTH salt. WordPress only stores a hash of that session token, so the tokens
+ * can only be decrypted during a request from that browser, and never again once its cookie is gone.
+ *
+ * Each login.bcc.no session (sid) has a marker that holds nothing secret. A back-channel logout deletes it, which
+ * ends every WordPress session of that sid at once, without the browser.
+ *
+ * Everything is stored as site transients: like the WordPress login, a session is shared by all sites of a network.
+ */
+class BCC_Login_Session_Vault {
+    const TOKENS_PREFIX = 'bcc_login_tokens_';
+    const SID_PREFIX = 'bcc_login_sid_';
+    const STATE_PREFIX = 'bcc_login_sid_by_state_';
+    const FORMAT = 'v1.';
+
+    /**
+     * Seals the tokens of a new login.
+     *
+     * @param string $wp_token     The token of the new WordPress session, which the login cookie will carry.
+     * @param int    $user_id
+     * @param string $sid          The login.bcc.no session ID, or '' if the ID token has none.
+     * @param string $state        The state of the login, for the old back-channel logout.
+     * @param string $access_token
+     * @param string $id_token
+     * @param int    $expiration   When the tokens expire (the ID token's exp).
+     * @return bool Whether the tokens were stored.
+     */
+    function save( $wp_token, $user_id, $sid, $state, $access_token, $id_token, $expiration ) {
+        $ttl = (int) $expiration - time();
+        if ( '' === (string) $wp_token || '' === (string) $access_token || '' === (string) $id_token || $ttl <= 0 ) {
+            return false;
+        }
+
+        $name = $this->name( 'tokens', $wp_token );
+        $marker = '' !== (string) $sid ? $this->name( 'sid', $sid ) : bin2hex( random_bytes( 16 ) );
+
+        $sealed = $this->seal( $wp_token, $name, $user_id, array(
+            'at'  => (string) $access_token,
+            'it'  => (string) $id_token,
+            'exp' => (int) $expiration,
+            'm'   => $marker,
+        ) );
+
+        if ( null === $sealed || ! set_site_transient( self::TOKENS_PREFIX . $name, $sealed, $ttl ) ) {
+            return false;
+        }
+
+        // Several logins can share a sid (e.g. in two browsers), so the marker lasts until the last of them expires.
+        // Not checked: set_site_transient() also returns false when the value doesn't change.
+        $marker_expiration = max( (int) get_site_transient( self::SID_PREFIX . $marker ), (int) $expiration );
+        set_site_transient( self::SID_PREFIX . $marker, $marker_expiration, $marker_expiration - time() );
+
+        if ( '' !== (string) $state ) {
+            set_site_transient( self::STATE_PREFIX . $this->name( 'state', $state ), $marker, $ttl );
+        }
+
+        return true;
+    }
+
+    /**
+     * The tokens of a WordPress session. Null if it has none, they can't be decrypted (e.g. the cookie belongs to
+     * another user), they expired, or login.bcc.no ended the session.
+     *
+     * @param string $wp_token The session token from the login cookie.
+     * @param int    $user_id  The user the login cookie belongs to.
+     * @return array{access_token: string, id_token: string}|null
+     */
+    function load( $wp_token, $user_id ) {
+        if ( '' === (string) $wp_token ) {
+            return null;
+        }
+
+        $name = $this->name( 'tokens', $wp_token );
+        $data = $this->open( $wp_token, $name, $user_id, get_site_transient( self::TOKENS_PREFIX . $name ) );
+
+        if (
+            ! is_array( $data )
+            || ! isset( $data['at'], $data['it'], $data['exp'], $data['m'] )
+            || ! is_string( $data['at'] ) || ! is_string( $data['it'] ) || ! is_string( $data['m'] )
+            || (int) $data['exp'] <= time()
+            || false === get_site_transient( self::SID_PREFIX . $data['m'] )
+        ) {
+            return null;
+        }
+
+        return array(
+            'access_token' => $data['at'],
+            'id_token'     => $data['it'],
+        );
+    }
+
+    /**
+     * Deletes the tokens of a WordPress session.
+     *
+     * @param string $wp_token
+     */
+    function delete( $wp_token ) {
+        if ( '' !== (string) $wp_token ) {
+            delete_site_transient( self::TOKENS_PREFIX . $this->name( 'tokens', $wp_token ) );
+        }
+    }
+
+    /**
+     * Ends every WordPress session of a login.bcc.no session.
+     *
+     * @param string $sid
+     */
+    function end_sid( $sid ) {
+        delete_site_transient( self::SID_PREFIX . $this->name( 'sid', $sid ) );
+    }
+
+    /**
+     * Ends the sessions of the login with this state (the old back-channel logout).
+     *
+     * @param string $state
+     */
+    function end_state( $state ) {
+        $name = self::STATE_PREFIX . $this->name( 'state', $state );
+        $marker = get_site_transient( $name );
+
+        if ( is_string( $marker ) && '' !== $marker ) {
+            delete_site_transient( self::SID_PREFIX . $marker );
+        }
+        delete_site_transient( $name );
+    }
+
+    /**
+     * The name to store something under, keyed with the site's salt so it can't be worked out from the value.
+     */
+    private function name( $purpose, $value ) {
+        return substr( hash_hmac( 'sha256', $purpose . '|' . $value, wp_salt( 'auth' ) ), 0, 32 );
+    }
+
+    /**
+     * The key for a session's tokens. Needs both the session token, which only the browser has, and the salt.
+     */
+    private function key( $wp_token, $name ) {
+        return hash_hkdf( 'sha256', $wp_token, 32, 'bcc-login tokens ' . $name, wp_salt( 'auth' ) );
+    }
+
+    /**
+     * Ties the sealed tokens to where they're stored and to the user, so they can't be used for another.
+     */
+    private function additional_data( $name, $user_id ) {
+        return 'bcc-login tokens ' . $name . ' ' . (int) $user_id;
+    }
+
+    /**
+     * Encrypts the data with XChaCha20-Poly1305, from PHP's sodium extension or WordPress's sodium_compat.
+     *
+     * @return string|null
+     */
+    private function seal( $wp_token, $name, $user_id, $data ) {
+        $json = wp_json_encode( $data );
+        if ( false === $json ) {
+            return null;
+        }
+
+        try {
+            $nonce = random_bytes( 24 );
+            $ciphertext = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(
+                $json,
+                $this->additional_data( $name, $user_id ),
+                $nonce,
+                $this->key( $wp_token, $name )
+            );
+        } catch ( Throwable $e ) {
+            error_log( 'BCC Login: Could not seal the tokens of a login: ' . $e->getMessage() );
+            return null;
+        }
+
+        return self::FORMAT . base64_encode( $nonce . $ciphertext );
+    }
+
+    /**
+     * Decrypts sealed data, or returns null if that fails.
+     *
+     * @return array|null
+     */
+    private function open( $wp_token, $name, $user_id, $sealed ) {
+        if ( ! is_string( $sealed ) || 0 !== strpos( $sealed, self::FORMAT ) ) {
+            return null;
+        }
+
+        // At least the 24-byte nonce and the 16-byte tag.
+        $raw = base64_decode( substr( $sealed, strlen( self::FORMAT ) ), true );
+        if ( false === $raw || strlen( $raw ) < 40 ) {
+            return null;
+        }
+
+        try {
+            $json = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(
+                substr( $raw, 24 ),
+                $this->additional_data( $name, $user_id ),
+                substr( $raw, 0, 24 ),
+                $this->key( $wp_token, $name )
+            );
+        } catch ( Throwable $e ) {
+            return null;
+        }
+
+        $data = is_string( $json ) ? json_decode( $json, true ) : null;
+        return is_array( $data ) ? $data : null;
+    }
+}
