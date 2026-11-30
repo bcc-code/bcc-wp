@@ -9,15 +9,39 @@
  * can only be decrypted during a request from that browser, and never again once its cookie is gone.
  *
  * Each login.bcc.no session (sid) has a marker that holds nothing secret. A back-channel logout deletes it, which
- * ends every WordPress session of that sid at once, without the browser.
+ * ends every WordPress session of that sid at once, without the browser. Each session belongs to the generation of
+ * the marker it was stored with, so a marker that is created again (by a later login) doesn't bring them back.
  *
  * Everything is stored as site transients: like the WordPress login, a session is shared by all sites of a network.
+ * The tokens are stored per OIDC client though, so a site of the network that logs in with another client (or scope)
+ * gets tokens of its own, and never those of another client.
  */
 class BCC_Login_Session_Vault {
     const TOKENS_PREFIX = 'bcc_login_tokens_';
     const SID_PREFIX = 'bcc_login_sid_';
     const STATE_PREFIX = 'bcc_login_sid_by_state_';
     const FORMAT = 'v1.';
+
+    /** The OIDC client (and scope) this site logs in with. */
+    private $_client;
+
+    /**
+     * @param string $client The OIDC client this site logs in with, and its scope.
+     */
+    function __construct( $client ) {
+        $this->_client = (string) $client;
+    }
+
+    /**
+     * Who a login is for, without saying who: the person's subject (sub) keyed with the site's salt, or '' if the
+     * ID token has none.
+     *
+     * @param string $sub
+     * @return string
+     */
+    function person( $sub ) {
+        return '' !== (string) $sub ? $this->name( 'person', $sub ) : '';
+    }
 
     /**
      * Seals the tokens of a new login.
@@ -37,24 +61,34 @@ class BCC_Login_Session_Vault {
             return false;
         }
 
-        $name = $this->name( 'tokens', $wp_token );
+        $name = $this->tokens_name( $wp_token );
         $marker = '' !== (string) $sid ? $this->name( 'sid', $sid ) : bin2hex( random_bytes( 16 ) );
+
+        // Several logins can share a sid (e.g. the sites of a network), so they share the marker's generation,
+        // and the marker lasts until the last of them expires. Written before the tokens, right after it's read,
+        // so a back-channel logout in between is as unlikely as can be. Not checked: set_site_transient() also
+        // returns false when the value doesn't change.
+        $current = get_site_transient( self::SID_PREFIX . $marker );
+        $current = is_array( $current ) && isset( $current['g'], $current['exp'] ) ? $current : null;
+        $generation = $current ? (string) $current['g'] : bin2hex( random_bytes( 16 ) );
+        $marker_expiration = max( $current ? (int) $current['exp'] : 0, (int) $expiration );
+        set_site_transient(
+            self::SID_PREFIX . $marker,
+            array( 'g' => $generation, 'exp' => $marker_expiration ),
+            $marker_expiration - time()
+        );
 
         $sealed = $this->seal( $wp_token, $name, $user_id, array(
             'at'  => (string) $access_token,
             'it'  => (string) $id_token,
             'exp' => (int) $expiration,
             'm'   => $marker,
+            'g'   => $generation,
         ) );
 
         if ( null === $sealed || ! set_site_transient( self::TOKENS_PREFIX . $name, $sealed, $ttl ) ) {
             return false;
         }
-
-        // Several logins can share a sid (e.g. in two browsers), so the marker lasts until the last of them expires.
-        // Not checked: set_site_transient() also returns false when the value doesn't change.
-        $marker_expiration = max( (int) get_site_transient( self::SID_PREFIX . $marker ), (int) $expiration );
-        set_site_transient( self::SID_PREFIX . $marker, $marker_expiration, $marker_expiration - time() );
 
         if ( '' !== (string) $state ) {
             set_site_transient( self::STATE_PREFIX . $this->name( 'state', $state ), $marker, $ttl );
@@ -64,8 +98,8 @@ class BCC_Login_Session_Vault {
     }
 
     /**
-     * The tokens of a WordPress session. Null if it has none, they can't be decrypted (e.g. the cookie belongs to
-     * another user), they expired, or login.bcc.no ended the session.
+     * The tokens of a WordPress session. Null if it has none (for this site's client), they can't be decrypted
+     * (e.g. the cookie belongs to another user), they expired, or login.bcc.no ended the session.
      *
      * @param string $wp_token The session token from the login cookie.
      * @param int    $user_id  The user the login cookie belongs to.
@@ -76,16 +110,21 @@ class BCC_Login_Session_Vault {
             return null;
         }
 
-        $name = $this->name( 'tokens', $wp_token );
+        $name = $this->tokens_name( $wp_token );
         $data = $this->open( $wp_token, $name, $user_id, get_site_transient( self::TOKENS_PREFIX . $name ) );
 
         if (
             ! is_array( $data )
-            || ! isset( $data['at'], $data['it'], $data['exp'], $data['m'] )
-            || ! is_string( $data['at'] ) || ! is_string( $data['it'] ) || ! is_string( $data['m'] )
+            || ! isset( $data['at'], $data['it'], $data['exp'], $data['m'], $data['g'] )
+            || ! is_string( $data['at'] ) || ! is_string( $data['it'] ) || ! is_string( $data['m'] ) || ! is_string( $data['g'] )
             || (int) $data['exp'] <= time()
-            || false === get_site_transient( self::SID_PREFIX . $data['m'] )
         ) {
+            return null;
+        }
+
+        // Ended by a back-channel logout, unless the marker of the same generation still exists.
+        $marker = get_site_transient( self::SID_PREFIX . $data['m'] );
+        if ( ! is_array( $marker ) || ! isset( $marker['g'] ) || ! hash_equals( (string) $marker['g'], $data['g'] ) ) {
             return null;
         }
 
@@ -102,7 +141,7 @@ class BCC_Login_Session_Vault {
      */
     function delete( $wp_token ) {
         if ( '' !== (string) $wp_token ) {
-            delete_site_transient( self::TOKENS_PREFIX . $this->name( 'tokens', $wp_token ) );
+            delete_site_transient( self::TOKENS_PREFIX . $this->tokens_name( $wp_token ) );
         }
     }
 
@@ -128,6 +167,13 @@ class BCC_Login_Session_Vault {
             delete_site_transient( self::SID_PREFIX . $marker );
         }
         delete_site_transient( $name );
+    }
+
+    /**
+     * The name the tokens of a WordPress session are stored under, for this site's client.
+     */
+    private function tokens_name( $wp_token ) {
+        return $this->name( 'tokens', $this->_client . '|' . $wp_token );
     }
 
     /**

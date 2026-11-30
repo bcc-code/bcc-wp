@@ -28,4 +28,4 @@ if ( function_exists( 'bcc_login' ) ) {
 
 The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone.
 
-Earlier versions stored the tokens in plain text, as the transients `oidc_access_token_<id>` and `oidc_id_token_<id>` named after the `oidc_token_id` cookie. Reading them that way, e.g. `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works for a visitor who is logged in, but is deprecated and will be removed: use the functions above instead.
+Earlier versions stored the tokens in plain text, as the transients `oidc_access_token_<id>` and `oidc_id_token_<id>` named after the `oidc_token_id` cookie. Reading them that way, e.g. `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works on pages the theme renders, for a visitor who is logged in, but is deprecated and will be removed: use the functions above instead.

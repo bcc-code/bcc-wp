@@ -15,7 +15,7 @@ class BCC_Login_Client {
 
     function __construct( BCC_Login_Settings $settings) {
         $this->_settings = $settings;
-        $this->_vault = new BCC_Login_Session_Vault();
+        $this->_vault = new BCC_Login_Session_Vault( $settings->client_id . ' ' . $settings->scope );
         add_action( 'parse_request', array( $this, 'on_parse_request' ) );
         add_action( 'init', array( $this, 'add_legacy_token_compat' ), 1 );
         add_shortcode( 'bcc_person_uid', array( $this, 'get_current_user_person_uid' ) );
@@ -219,12 +219,30 @@ class BCC_Login_Client {
         // Login the found / created user.
         $expiration = (int) $id_token_claims['exp'];
         $manager = WP_Session_Tokens::get_instance( $user->ID );
-        $token = $manager->create( $expiration );
 
-        // Seal the tokens with the new session's token, which only the login cookie will carry. Without
-        // them the session wouldn't be valid, and the next page would start the login again.
+        // The person may already be logged in to WordPress in this browser, e.g. when a site of the network that
+        // logs in with another client needs tokens of its own. They keep that session: a new one would replace
+        // the login cookie, and with it the tokens of the other sites, which would then have to log in again.
+        $person = $this->_vault->person( $id_token_claims['sub'] ?? '' );
+        $token = $this->get_session_token_of_person( $manager, $person, $expiration );
+        $is_new_session = '' === $token;
+
+        if ( $is_new_session ) {
+            $attach_person = function ( $session ) use ( $person ) {
+                $session['bcc_login_person'] = $person;
+                return $session;
+            };
+            add_filter( 'attach_session_information', $attach_person );
+            $token = $manager->create( $expiration );
+            remove_filter( 'attach_session_information', $attach_person );
+        }
+
+        // Seal the tokens with the session's token, which only the login cookie carries. Without them the
+        // session wouldn't be valid, and the next page would start the login again.
         if ( ! $this->_vault->save( $token, $user->ID, $sid, $state, $access_token, $id_token, $expiration ) ) {
-            $manager->destroy( $token );
+            if ( $is_new_session ) {
+                $manager->destroy( $token );
+            }
             error_log( 'BCC Login: Could not store the tokens of a login (a token is missing, the ID token has expired or encryption failed).' );
             wp_die( esc_html__( 'The login could not be completed. Please try again later.', 'bcc-login' ) );
         }
@@ -236,6 +254,31 @@ class BCC_Login_Client {
     }
 
     
+    /**
+     * The token of the WordPress session this browser already has, if it's one of the user's and the same
+     * person logged in to it. It then lasts at least until the new tokens expire. '' otherwise.
+     *
+     * @param WP_Session_Tokens $manager    The user's sessions.
+     * @param string            $person     Who the login is for, see BCC_Login_Session_Vault::person().
+     * @param int               $expiration When the new tokens expire.
+     * @return string
+     */
+    private function get_session_token_of_person( $manager, $person, $expiration ) {
+        $token = wp_get_session_token();
+        $session = '' !== $person && '' !== $token ? $manager->get( $token ) : null;
+
+        if ( ! is_array( $session ) || ! hash_equals( $person, (string) ( $session['bcc_login_person'] ?? '' ) ) ) {
+            return '';
+        }
+
+        if ( (int) ( $session['expiration'] ?? 0 ) < $expiration ) {
+            $session['expiration'] = $expiration;
+            $manager->update( $token, $session );
+        }
+
+        return $token;
+    }
+
     /** Set a long-lived cookie indicating that the user has logged in previously */
     function set_has_user_logged_in_previously() {
         $cookieName = 'wp_has_logged_in';
@@ -550,11 +593,14 @@ class BCC_Login_Client {
      *
      * An 'oidc_token_id' cookie that an earlier version set is ignored, so such reads can't reach tokens that
      * are still in the database.
+     *
+     * Only for pages the theme renders: scripts that load WordPress themselves, like the old BCC Signon
+     * plugin's access-token.php, which keeps what it reads in the PHP session, don't get the tokens.
      */
     function add_legacy_token_compat() {
         unset( $_COOKIE['oidc_token_id'] );
 
-        if ( ! is_user_logged_in() ) {
+        if ( ! wp_using_themes() || ! is_user_logged_in() ) {
             return;
         }
 
