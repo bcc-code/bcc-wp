@@ -238,9 +238,10 @@ class BCC_Login_Visibility {
 
         $session_is_valid = $this->_client->is_session_valid();
 
-        // Initiate new login if session has expired
+        // Initiate new login if session has expired. Its tokens are kept: if they only couldn't be read
+        // (e.g. the object cache was briefly unavailable), they're still there for the next request.
         if ( is_user_logged_in() && !$session_is_valid ) {
-            $this->_client->end_login();
+            $this->_client->end_login( false );
             wp_safe_redirect( wp_login_url($visited_url) );
             exit;
         }

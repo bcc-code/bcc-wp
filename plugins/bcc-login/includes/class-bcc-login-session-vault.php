@@ -86,6 +86,16 @@ class BCC_Login_Session_Vault {
         }
         $generation = (string) $stored['g'];
 
+        // Before the tokens, so the login fails (and stores nothing) if the old back-channel logout couldn't
+        // find it. Read back for the same reason as the marker.
+        if ( '' !== (string) $state ) {
+            $state_name = self::STATE_PREFIX . $this->name( 'state', $state );
+            set_site_transient( $state_name, $marker, $ttl );
+            if ( get_site_transient( $state_name ) !== $marker ) {
+                return false;
+            }
+        }
+
         $sealed = $this->seal( $wp_token, $name, $user_id, array(
             'at'  => (string) $access_token,
             'it'  => (string) $id_token,
@@ -96,10 +106,6 @@ class BCC_Login_Session_Vault {
 
         if ( null === $sealed || ! set_site_transient( self::TOKENS_PREFIX . $name, $sealed, $ttl ) ) {
             return false;
-        }
-
-        if ( '' !== (string) $state ) {
-            set_site_transient( self::STATE_PREFIX . $this->name( 'state', $state ), $marker, $ttl );
         }
 
         return true;
@@ -157,24 +163,41 @@ class BCC_Login_Session_Vault {
      * Ends every WordPress session of a login.bcc.no session.
      *
      * @param string $sid
+     * @return bool Whether it has no sessions left: false if its marker couldn't be deleted.
      */
     function end_sid( $sid ) {
-        delete_site_transient( self::SID_PREFIX . $this->name( 'sid', $sid ) );
+        return $this->delete_marker( $this->name( 'sid', $sid ) );
     }
 
     /**
      * Ends the sessions of the login with this state (the old back-channel logout).
      *
      * @param string $state
+     * @return bool Whether it has no sessions left: false if its marker couldn't be deleted.
      */
     function end_state( $state ) {
         $name = self::STATE_PREFIX . $this->name( 'state', $state );
         $marker = get_site_transient( $name );
 
-        if ( is_string( $marker ) && '' !== $marker ) {
-            delete_site_transient( self::SID_PREFIX . $marker );
+        // Kept if the marker is, so the logout can be retried.
+        if ( is_string( $marker ) && '' !== $marker && ! $this->delete_marker( $marker ) ) {
+            return false;
         }
         delete_site_transient( $name );
+
+        return true;
+    }
+
+    /**
+     * Deletes a marker, which ends the sessions stored with it.
+     *
+     * @param string $marker
+     * @return bool Whether it's gone. Checked by reading it back, as delete_site_transient() also returns false
+     *              when there was nothing to delete (e.g. the sessions had expired).
+     */
+    private function delete_marker( $marker ) {
+        delete_site_transient( self::SID_PREFIX . $marker );
+        return false === get_site_transient( self::SID_PREFIX . $marker );
     }
 
     /**

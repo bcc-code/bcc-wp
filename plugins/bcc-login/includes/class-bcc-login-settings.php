@@ -872,11 +872,18 @@ class BCC_Login_Settings_Provider {
 
             $messages[] = sprintf( __( 'Removed %d OpenID Connect Generic options.', 'bcc-login' ), count( $legacy_options ) );
 
-            if ( false !== $legacy_tokens_deleted ) {
+            if ( null === $legacy_tokens_deleted ) {
+                $messages[] = __( 'Kept the tokens stored by older versions of BCC Login, as BCC Signon or OpenID Connect Generic is active and stores its tokens under the same names.', 'bcc-login' );
+            } elseif ( false !== $legacy_tokens_deleted ) {
                 $messages[] = sprintf( __( 'Removed %d rows of tokens stored by older versions of BCC Login.', 'bcc-login' ), $legacy_tokens_deleted );
             }
 
-            $messages[] = __( 'Removed expired transients.', 'bcc-login' );
+            // delete_expired_transients() only removes the network's (site transients) on the main site.
+            if ( is_multisite() && ! ( is_main_site() && is_main_network() ) ) {
+                $messages[] = __( 'Removed the expired transients of this site. Those of the network are removed on the main site.', 'bcc-login' );
+            } else {
+                $messages[] = __( 'Removed expired transients.', 'bcc-login' );
+            }
 
             add_settings_error(
                 'subscribers_deleted',

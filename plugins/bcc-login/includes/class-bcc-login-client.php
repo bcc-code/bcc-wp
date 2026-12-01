@@ -31,10 +31,17 @@ class BCC_Login_Client {
         exit;
     }
 
-    function end_login() {
+    /**
+     * @param bool $delete_tokens False to keep the session's tokens, e.g. when the login is only started again
+     *                            because they couldn't be loaded: a failed read then doesn't lose them, and the
+     *                            new login replaces them anyway.
+     */
+    function end_login( $delete_tokens = true ) {
         // At 'wp_logout' WordPress has already ended its session and forgotten the user, but the request
         // still carries the login cookie, so the session's tokens can still be found.
-        $this->_vault->delete( wp_get_session_token() );
+        if ( $delete_tokens ) {
+            $this->_vault->delete( wp_get_session_token() );
+        }
         $this->reset_session();
         $this->clear_has_user_logged_in_previously();
     }
@@ -51,20 +58,24 @@ class BCC_Login_Client {
      * Ends the sessions of a login.bcc.no session (backchannel logout), in every browser that uses it.
      *
      * @param string $sid
+     * @return bool Whether the sessions are ended (or there were none).
      */
     function end_session_by_sid( $sid ) {
-        $this->_vault->end_sid( $sid );
+        $ended = $this->_vault->end_sid( $sid );
         $this->reset_session();
+        return $ended;
     }
 
     /**
      * Ends the sessions of the login with this state (the old backchannel logout).
      *
      * @param string $state
+     * @return bool Whether the sessions are ended (or there were none).
      */
     function end_session_by_state( $state ) {
-        $this->_vault->end_state( $state );
+        $ended = $this->_vault->end_state( $state );
         $this->reset_session();
+        return $ended;
     }
 
 
@@ -274,6 +285,13 @@ class BCC_Login_Client {
         if ( (int) ( $session['expiration'] ?? 0 ) < $expiration ) {
             $session['expiration'] = $expiration;
             $manager->update( $token, $session );
+
+            // update() returns nothing, so read it back. If the session couldn't be extended, it would end
+            // before the new tokens: a new session lasts as long as they do.
+            $updated = $manager->get( $token );
+            if ( ! is_array( $updated ) || (int) ( $updated['expiration'] ?? 0 ) < $expiration ) {
+                return '';
+            }
         }
 
         return $token;

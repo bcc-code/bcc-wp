@@ -56,11 +56,16 @@ class BCC_Login_Cleanup {
     }
 
     static function delete_legacy_tokens_after_update() {
+        // Retried in an hour rather than with the next request: while the retry is scheduled, schedule()
+        // doesn't schedule it again.
         if ( false === self::delete_legacy_token_transients() ) {
-            error_log( 'BCC Login: Could not delete the tokens that older versions stored, retrying with the daily cleanup.' );
+            error_log( 'BCC Login: Could not delete the tokens that older versions stored, retrying in an hour.' );
+            wp_schedule_single_event( time() + HOUR_IN_SECONDS, self::LEGACY_TOKENS_HOOK );
+            return;
         }
 
-        // Once is enough here, the daily cleanup deletes any that come back.
+        // Deleted, or skipped because BCC Signon stores its tokens under the same names. Once is enough here:
+        // the daily cleanup deletes any that come back, or once BCC Signon is deactivated.
         update_option( self::LEGACY_TOKENS_OPTION, time(), true );
     }
 
@@ -193,19 +198,21 @@ class BCC_Login_Cleanup {
      * within the lifetime of an ID token. Skipped while the old BCC Signon plugin is active, as it stores its
      * tokens under the same names.
      *
-     * @return int|false The number of deleted rows, or false if a query failed (rows of earlier batches stay deleted).
+     * @return int|false|null The number of deleted rows, false if a query failed (rows of earlier batches stay
+     *                        deleted), or null if skipped because BCC Signon or OpenID Connect Generic is active.
      */
     static function delete_legacy_token_transients() {
         global $wpdb;
 
         if ( class_exists( 'BCC_Signon' ) || class_exists( 'OpenID_Connect_Generic' ) ) {
-            return 0;
+            return null;
         }
 
         // 'oidc_id_token' without an underscore also matches BCC Signon's 'oidc_id_token<id>'.
         $names = array( 'oidc_access_token_', 'oidc_id_token', 'oidc_state_', 'oidc_token_id_' );
 
         $deleted = 0;
+        $failed = false;
         foreach ( $names as $name ) {
             foreach ( array( '_transient_', '_transient_timeout_' ) as $prefix ) {
                 // In batches, so each statement only locks a few rows for a short time.
@@ -216,7 +223,8 @@ class BCC_Login_Cleanup {
                     ) );
 
                     if ( false === $result ) {
-                        return false;
+                        $failed = true;
+                        break 3;
                     }
 
                     $deleted += $result;
@@ -224,11 +232,12 @@ class BCC_Login_Cleanup {
             }
         }
 
-        // A transient without an expiration is autoloaded, so it may also be in the cached options.
+        // A transient without an expiration is autoloaded, so it may also be in the cached options. Also after
+        // a failed query, as the rows of earlier batches are deleted.
         if ( $deleted ) {
             wp_cache_delete( 'alloptions', 'options' );
         }
 
-        return $deleted;
+        return $failed ? false : $deleted;
     }
 }
