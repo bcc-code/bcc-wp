@@ -24,8 +24,26 @@ if ( function_exists( 'bcc_login' ) ) {
 }
 ```
 
+## Storing something per person
+
+To store something per person, e.g. bookmarks or which articles they read, store their **anonymized person UID** rather than their real person UID:
+
+```php
+$client = bcc_login()->get_client();
+
+$anonymized_uid = $client->get_current_user_anonymized_person_uid(); // '' if the visitor has no session
+$anonymized_uid = do_shortcode( '[bcc_anonymized_person_uid]' );     // the same, as a shortcode
+
+// To convert real person UIDs that were stored before:
+$anonymized_uid = $client->anonymize_person_uid( $person_uid );
+```
+
+It's an HMAC of the person UID with a random key that's generated once per installation (a network shares one) and stored in the database (the network option `bcc_login_anonymization_key`). It's the same for a person on every site of the installation, but can't be traced back to them without that key.
+
+The key must never change, or nothing stored under the anonymized UIDs matches its person anymore. Unlike WordPress's salts it's not meant to be rotated. It's kept when BCC Login is uninstalled, and must be kept when the database is moved, copied or restored (which it is, as long as that option is).
+
 ## How the tokens are stored
 
-The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone.
+The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone. The same goes for the visitor's group memberships, which BCC Login caches with their session.
 
 Earlier versions stored the tokens in plain text, as the transients `oidc_access_token_<id>` and `oidc_id_token_<id>` named after the `oidc_token_id` cookie. Reading them that way, e.g. `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works on pages the theme renders, for a visitor who is logged in, but is deprecated and will be removed: use the functions above instead.

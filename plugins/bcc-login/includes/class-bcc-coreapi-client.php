@@ -183,20 +183,16 @@ class BCC_Coreapi_Client
         return $all_data;
     }
 
+    /**
+     * The site groups a person is in, from Core API. Not cached here: who is in which group is only stored sealed
+     * with the person's session (see BCC_Login_Visibility::get_current_user_groups()). Before 1.3 this kept them
+     * in the coreapi_user_groups_<person uid> transients, which BCC_Login_Cleanup deletes.
+     *
+     * @param string $user_uid The person UID.
+     * @return string[] Group UIDs.
+     */
     function get_groups_for_user($user_uid) {
-        $cache_key = 'coreapi_user_groups_'.$user_uid;
-
-        $cached_response = get_transient($cache_key);
-        if ($cached_response !== false) {
-            return $cached_response;
-        }
-
-        $user_groups = $this->fetch_groups_for_user($user_uid);
-
-        $expiration_duration = 60 * 60 * 24; // 1 day
-        set_transient($cache_key, $user_groups, $expiration_duration);
-
-        return $user_groups;
+        return $this->fetch_groups_for_user($user_uid);
     }
 
     function fetch_groups_for_user($user_uid) {
@@ -358,8 +354,8 @@ class BCC_Coreapi_Client
                 "notificationPayload" => is_array($payload) && !empty($payload) ? $payload[0] : $payload,
             );
 
+            // Not the request body: it holds the test email address.
             error_log('TEST SEND - POST ' . $request_url);
-            error_log('TEST SEND - Request body: ' . json_encode($request_body, JSON_UNESCAPED_UNICODE));
         } else {
             $request_url = $notifications_base . "/notifications/notification/" . $type . "?dryRun=" . ($this->_settings->notification_dry_run ? "true" : "false");
             $request_body = array("groupUids" => array_values($group_uids), "notificationPayload" => $payload);
@@ -378,7 +374,8 @@ class BCC_Coreapi_Client
         }
 
         if ($test_email_address) {
-            error_log('TEST SEND - Response (' . $response['response']['code'] . '): ' . $response['body']);
+            // Only the status: the response may repeat the test email address.
+            error_log('TEST SEND - Response status ' . $response['response']['code']);
         }
 
         if ($response['response']['code'] != 200) {

@@ -19,6 +19,7 @@ class BCC_Login_Client {
         add_action( 'parse_request', array( $this, 'on_parse_request' ) );
         add_action( 'init', array( $this, 'add_legacy_token_compat' ), 1 );
         add_shortcode( 'bcc_person_uid', array( $this, 'get_current_user_person_uid' ) );
+        add_shortcode( 'bcc_anonymized_person_uid', array( $this, 'get_current_user_anonymized_person_uid' ) );
     }
 
     function start_login($reauth = false) {
@@ -205,17 +206,26 @@ class BCC_Login_Client {
         $email = $id_token_claims['email'];
         $sid = $id_token_claims['sid'] ?? '';
 
+        // The username of the person's account, if "Create missing users" created one (see create_new_user()).
+        $access_token_claims = (array) BCC_Login_Token_Utility::get_token_claims( $access_token );
+        $anonymized_person_uid = $this->anonymize_person_uid(
+            $access_token_claims['https://login.bcc.no/claims/personUid'] ?? ( $id_token_claims['https://login.bcc.no/claims/personUid'] ?? '' )
+        );
+
         $email_verified = $id_token_claims['email_verified'] ?? null;
-        $user = $this->get_user_by_identity( $person_id, $email, $email_verified );
+        $user = $this->get_user_by_identity( $person_id, $email, $email_verified, $anonymized_person_uid );
 
         if ( ! $user ) {
             if ( $id_token_claims['https://login.bcc.no/claims/hasMembership'] == false ) {
                 echo 'Invalid user.';
                 exit;
             }
-            if ( $this->_settings->create_missing_users ) {
-                $user = $this->create_new_user( $person_id, $this->email_for_new_user( $email, $email_verified ), $id_token_claims );
+            if ( $this->_settings->create_missing_users && '' !== $anonymized_person_uid ) {
+                $user = $this->create_new_user( $anonymized_person_uid );
             } else {
+                if ( $this->_settings->create_missing_users ) {
+                    error_log( 'BCC Login: Could not create an account for a login without a person UID, it uses the common login instead.' );
+                }
                 $user = $this->get_common_login( $id_token_claims );
             }
         } else {
@@ -234,18 +244,20 @@ class BCC_Login_Client {
         // The person may already be logged in to WordPress in this browser, e.g. when a site of the network that
         // logs in with another client needs tokens of its own. They keep that session: a new one would replace
         // the login cookie, and with it the tokens of the other sites, which would then have to log in again.
-        $person = $this->_vault->person( $id_token_claims['sub'] ?? '' );
-        $token = $this->get_session_token_of_person( $manager, $person, $expiration );
+        $sub = (string) ( $id_token_claims['sub'] ?? '' );
+        $token = $this->get_session_token_of_person( $manager, $sub, $expiration );
         $is_new_session = '' === $token;
 
         if ( $is_new_session ) {
-            $attach_person = function ( $session ) use ( $person ) {
-                $session['bcc_login_person'] = $person;
-                return $session;
-            };
-            add_filter( 'attach_session_information', $attach_person );
             $token = $manager->create( $expiration );
-            remove_filter( 'attach_session_information', $attach_person );
+
+            // Tagged with the person once its token exists: the tag is keyed with it (see person_tag()). If this
+            // fails, the session just isn't reused by a later login.
+            $session = $manager->get( $token );
+            if ( is_array( $session ) ) {
+                $session['bcc_login_person'] = $this->_vault->person_tag( $sub, $token );
+                $manager->update( $token, $session );
+            }
         }
 
         // Seal the tokens with the session's token, which only the login cookie carries. Without them the
@@ -270,13 +282,14 @@ class BCC_Login_Client {
      * person logged in to it. It then lasts at least until the new tokens expire. '' otherwise.
      *
      * @param WP_Session_Tokens $manager    The user's sessions.
-     * @param string            $person     Who the login is for, see BCC_Login_Session_Vault::person().
+     * @param string            $sub        Who the login is for: the ID token's subject.
      * @param int               $expiration When the new tokens expire.
      * @return string
      */
-    private function get_session_token_of_person( $manager, $person, $expiration ) {
+    private function get_session_token_of_person( $manager, $sub, $expiration ) {
         $token = wp_get_session_token();
-        $session = '' !== $person && '' !== $token ? $manager->get( $token ) : null;
+        $person = $this->_vault->person_tag( $sub, $token );
+        $session = '' !== $person ? $manager->get( $token ) : null;
 
         if ( ! is_array( $session ) || ! hash_equals( $person, (string) ( $session['bcc_login_person'] ?? '' ) ) ) {
             return '';
@@ -326,22 +339,18 @@ class BCC_Login_Client {
         setcookie($cookieName, '', $expirationTime, $path);
     }
 
-    function create_new_user( $person_id, $email, $id_token_claims ) {
-        // Default username & email to the subject identity.
-        $username = $person_id;
-        $email = $email;
-        $nickname = $id_token_claims['given_name'];
-        $displayname = $id_token_claims['name'];
-        $values_missing = false;
-
+    /**
+     * Creates the account of a person ("Create missing users"), without anything that identifies them: the
+     * username is their anonymized person UID, and it has no email or name (WordPress shows the username as the
+     * name). Their name is in the claims while they visit, see get_current_id_token_claims().
+     *
+     * @param string $anonymized_person_uid See anonymize_person_uid().
+     * @return WP_User
+     */
+    function create_new_user( $anonymized_person_uid ) {
         $user_data = array(
-            'user_login' => $username,
+            'user_login' => $anonymized_person_uid,
             'user_pass' => wp_generate_password( 32, true, true ),
-            'user_email' => $email,
-            'display_name' => $displayname,
-            'nickname' => $nickname,
-            'first_name' => isset( $id_token_claims['given_name'] ) ? $id_token_claims['given_name'] : '',
-            'last_name' => isset( $id_token_claims['family_name'] ) ? $id_token_claims['family_name'] : '',
         );
 
         // Create the new user.
@@ -366,15 +375,17 @@ class BCC_Login_Client {
     }
 
     /**
-     * Finds the WordPress user for a login: by person ID in the login field, then by email.
+     * Finds the WordPress user for a login: by anonymized person UID in the login field (the accounts that
+     * "Create missing users" creates), then by person ID in the login field (the accounts it created before
+     * 1.3), then by email.
      *
-     * Both lookups are exact (ignoring case). get_user_by( 'login' ) passes the value through
+     * The lookups are exact (ignoring case). get_user_by( 'login' ) passes the value through
      * sanitize_user(), which drops characters, so a user only counts if their stored login or
      * email is the claimed value. On a network, only users of this site count, as with the
      * WP_User_Query search used before. An email the identity provider marks as unverified is
      * never used to link an account.
      */
-    function get_user_by_identity( $person_id, $email, $email_verified = null ){
+    function get_user_by_identity( $person_id, $email, $email_verified = null, $anonymized_person_uid = '' ){
         $find = function ( $field, $value ) {
             $user = get_user_by( $field, $value );
             $stored = $user ? ( 'email' === $field ? $user->user_email : $user->user_login ) : '';
@@ -384,7 +395,15 @@ class BCC_Login_Client {
             return ( ! is_multisite() || is_user_member_of_blog( $user->ID ) ) ? $user : false;
         };
 
-        // 1. Lookup by person_id in user login field
+        // 1. Lookup by anonymized person UID in user login field
+        if ( '' !== (string) $anonymized_person_uid ) {
+            $user = $find( 'login', $anonymized_person_uid );
+            if ( $user ) {
+                return $user;
+            }
+        }
+
+        // 2. Lookup by person_id in user login field
         if ( ! empty( $person_id ) ) {
             $user = $find( 'login', $person_id );
             if ( $user ) {
@@ -392,7 +411,7 @@ class BCC_Login_Client {
             }
         }
 
-        // 2. Lookup by email (in the email or login field), unless the provider says it's unverified
+        // 3. Lookup by email (in the email or login field), unless the provider says it's unverified
         if ( ! empty( $email ) && ! $this->is_email_unverified( $email_verified ) ) {
             $user = $find( 'email', $email ) ?: $find( 'login', $email );
             if ( $user ) {
@@ -410,18 +429,6 @@ class BCC_Login_Client {
     private function is_email_unverified( $email_verified ) {
         return null !== $email_verified
             && false === filter_var( $email_verified, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE );
-    }
-
-    /**
-     * The email to give a new user. An unverified email that already belongs to another account
-     * is left out, so the new account can still be created (WordPress requires unique emails);
-     * the person is found by their person ID next time.
-     */
-    private function email_for_new_user( $email, $email_verified ) {
-        if ( $this->is_email_unverified( $email_verified ) && ! empty( $email ) && email_exists( $email ) ) {
-            return '';
-        }
-        return $email;
     }
 
     private function get_full_redirect_url() {
@@ -630,6 +637,70 @@ class BCC_Login_Client {
     public function get_current_user_person_uid() {
         $session = $this->get_session();
         return $session['access_claims']['https://login.bcc.no/claims/personUid'] ?? false;
+    }
+
+    /**
+     * The current visitor's anonymized person UID (see anonymize_person_uid()), or '' if their WordPress login
+     * has no valid session. What sites should store to recognize a person, e.g. for bookmarks or read receipts,
+     * rather than the real person UID.
+     *
+     * @return string
+     */
+    public function get_current_user_anonymized_person_uid() {
+        $person_uid = $this->get_current_user_person_uid();
+        return $person_uid ? $this->anonymize_person_uid( $person_uid ) : '';
+    }
+
+    /**
+     * The anonymized form of a person UID: 32 hex characters that are the same for a person on every site of the
+     * installation and never change, but can't be traced back to the person without the installation's key. E.g.
+     * to convert real person UIDs that a site stored before.
+     *
+     * @param string $person_uid
+     * @return string '' if there's none, or the installation's key couldn't be read or stored.
+     */
+    public function anonymize_person_uid( $person_uid ) {
+        return BCC_Login_Anonymizer::person_uid( $person_uid );
+    }
+
+    /**
+     * Data about the current visitor, cached with their session and sealed like its tokens, so it can only be read
+     * during a request from their browser. Loaded with $load when it isn't cached yet, is older than $max_age, or
+     * the person was updated since (see person_updated()). Not cached without a valid session.
+     *
+     * @param string   $name    What's cached, e.g. 'groups|<the site's groups>'.
+     * @param int      $max_age In seconds.
+     * @param callable $load    Returns the data: anything wp_json_encode() keeps as it is (arrays, not objects).
+     * @return mixed
+     */
+    public function remember_for_session( $name, $max_age, callable $load ) {
+        $session = $this->get_session();
+        $person_uid = $session['access_claims']['https://login.bcc.no/claims/personUid'] ?? '';
+        if ( ! $session || ! is_string( $person_uid ) || '' === $person_uid ) {
+            return $load();
+        }
+
+        $user_id = get_current_user_id();
+        $wp_token = wp_get_session_token();
+
+        $value = $this->_vault->load_cache( $wp_token, $user_id, $name, $person_uid, $max_age );
+        if ( null === $value ) {
+            $value = $load();
+            $this->_vault->save_cache( $wp_token, $user_id, $name, $value, $max_age );
+        }
+
+        return $value;
+    }
+
+    /**
+     * Marks what's cached for a person (see remember_for_session()) as outdated, in every session, e.g. after a
+     * person-update event.
+     *
+     * @param string $person_uid
+     * @param int    $max_age The longest anything is cached for, in seconds.
+     */
+    public function person_updated( $person_uid, $max_age = DAY_IN_SECONDS ) {
+        $this->_vault->person_updated( $person_uid, $max_age );
     }
 
     public function get_current_user_level() {

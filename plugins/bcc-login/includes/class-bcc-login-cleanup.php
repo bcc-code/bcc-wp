@@ -4,7 +4,7 @@
  * Daily background task (WP-Cron) that deletes user data left behind by older versions of the plugin:
  * the user meta of users that no longer exist (older versions of "Delete subscribers" only removed the
  * users and their role), the tokens and claims of the old OpenID Connect Generic plugin, and the tokens
- * that older versions of this plugin stored in plain text.
+ * and group memberships that older versions of this plugin stored in plain text.
  *
  * It keeps running rather than running once, so the data is also removed when it comes back,
  * e.g. from a restored backup or a database pushed from another environment.
@@ -53,13 +53,19 @@ class BCC_Login_Cleanup {
         if ( false === self::delete_legacy_token_transients() ) {
             error_log( 'BCC Login: Could not delete the tokens that older versions stored, retrying tomorrow.' );
         }
+
+        if ( false === self::delete_legacy_group_caches() ) {
+            error_log( 'BCC Login: Could not delete the group memberships that older versions cached, retrying tomorrow.' );
+        }
     }
 
     static function delete_legacy_tokens_after_update() {
         // Retried in an hour rather than with the next request: while the retry is scheduled, schedule()
         // doesn't schedule it again.
-        if ( false === self::delete_legacy_token_transients() ) {
-            error_log( 'BCC Login: Could not delete the tokens that older versions stored, retrying in an hour.' );
+        $tokens_deleted = self::delete_legacy_token_transients();
+        $groups_deleted = self::delete_legacy_group_caches();
+        if ( false === $tokens_deleted || false === $groups_deleted ) {
+            error_log( 'BCC Login: Could not delete the tokens or group memberships that older versions stored, retrying in an hour.' );
             wp_schedule_single_event( time() + HOUR_IN_SECONDS, self::LEGACY_TOKENS_HOOK );
             return;
         }
@@ -202,14 +208,36 @@ class BCC_Login_Cleanup {
      *                        deleted), or null if skipped because BCC Signon or OpenID Connect Generic is active.
      */
     static function delete_legacy_token_transients() {
-        global $wpdb;
-
         if ( class_exists( 'BCC_Signon' ) || class_exists( 'OpenID_Connect_Generic' ) ) {
             return null;
         }
 
         // 'oidc_id_token' without an underscore also matches BCC Signon's 'oidc_id_token<id>'.
-        $names = array( 'oidc_access_token_', 'oidc_id_token', 'oidc_state_', 'oidc_token_id_' );
+        return self::delete_transients( array( 'oidc_access_token_', 'oidc_id_token', 'oidc_state_', 'oidc_token_id_' ) );
+    }
+
+    /**
+     * Deletes the group memberships that older versions cached per person, in plain text and under the person's
+     * UID: coreapi_user_groups_*. They're now cached sealed with the person's session (see
+     * BCC_Login_Client::remember_for_session()).
+     *
+     * Only deletes rows in the database. With an object cache, the transients were stored there and expire
+     * within a day.
+     *
+     * @return int|false The number of deleted rows, or false if a query failed (rows of earlier batches stay deleted).
+     */
+    static function delete_legacy_group_caches() {
+        return self::delete_transients( array( 'coreapi_user_groups_' ) );
+    }
+
+    /**
+     * Deletes the transients (in the database) whose names start with one of $names, and their timeouts.
+     *
+     * @param string[] $names
+     * @return int|false The number of deleted rows, or false if a query failed (rows of earlier batches stay deleted).
+     */
+    private static function delete_transients( $names ) {
+        global $wpdb;
 
         $deleted = 0;
         $failed = false;
