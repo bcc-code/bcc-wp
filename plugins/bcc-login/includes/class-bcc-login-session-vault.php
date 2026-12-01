@@ -66,8 +66,8 @@ class BCC_Login_Session_Vault {
 
         // Several logins can share a sid (e.g. the sites of a network), so they share the marker's generation,
         // and the marker lasts until the last of them expires. Written before the tokens, right after it's read,
-        // so a back-channel logout in between is as unlikely as can be. Not checked: set_site_transient() also
-        // returns false when the value doesn't change.
+        // so a back-channel logout in between is as unlikely as can be. Read back rather than checking what
+        // set_site_transient() returns, as it also returns false when the value doesn't change.
         $current = get_site_transient( self::SID_PREFIX . $marker );
         $current = is_array( $current ) && isset( $current['g'], $current['exp'] ) ? $current : null;
         $generation = $current ? (string) $current['g'] : bin2hex( random_bytes( 16 ) );
@@ -77,6 +77,14 @@ class BCC_Login_Session_Vault {
             array( 'g' => $generation, 'exp' => $marker_expiration ),
             $marker_expiration - time()
         );
+
+        // Without the marker load() never accepts the tokens, so the next page would start the login again.
+        // A login of the same sid at the same moment may have written another generation: the tokens take it.
+        $stored = get_site_transient( self::SID_PREFIX . $marker );
+        if ( ! is_array( $stored ) || ! isset( $stored['g'] ) ) {
+            return false;
+        }
+        $generation = (string) $stored['g'];
 
         $sealed = $this->seal( $wp_token, $name, $user_id, array(
             'at'  => (string) $access_token,
