@@ -2,12 +2,22 @@
 
 class BCC_Login_Client {
 
+    /** The 'oidc_token_id' cookie that themes see for a logged-in visitor, see add_legacy_token_compat(). */
+    const LEGACY_TOKEN_ID = 'current';
+
     private BCC_Login_Settings $_settings;
+    private BCC_Login_Session_Vault $_vault;
     private $STATE_TIME_LIMIT = 180;
+
+    /** The current visitor's session (see get_session()), and who it was loaded for. */
+    private $_session = null;
+    private $_session_for = null;
 
     function __construct( BCC_Login_Settings $settings) {
         $this->_settings = $settings;
+        $this->_vault = new BCC_Login_Session_Vault( $settings->client_id . ' ' . $settings->scope );
         add_action( 'parse_request', array( $this, 'on_parse_request' ) );
+        add_action( 'init', array( $this, 'add_legacy_token_compat' ), 1 );
         add_shortcode( 'bcc_person_uid', array( $this, 'get_current_user_person_uid' ) );
     }
 
@@ -21,28 +31,51 @@ class BCC_Login_Client {
         exit;
     }
 
-    function end_login() {
-        if ( ! empty( $_COOKIE['oidc_token_id'] ) ) {
-            $token_id = $_COOKIE['oidc_token_id'];
-            $state = get_transient( 'oidc_state_' . $token_id );
-            if ( $state ) {
-                delete_transient( 'oidc_token_id_' . $state );
-            }
-            delete_transient( 'oidc_state_' . $token_id );
-            delete_transient( 'oidc_access_token_' . $token_id );
-            delete_transient( 'oidc_id_token_' . $token_id );            
+    /**
+     * @param bool $delete_tokens False to keep the session's tokens, e.g. when the login is only started again
+     *                            because they couldn't be loaded: a failed read then doesn't lose them, and the
+     *                            new login replaces them anyway.
+     */
+    function end_login( $delete_tokens = true ) {
+        // At 'wp_logout' WordPress has already ended its session and forgotten the user, but the request
+        // still carries the login cookie, so the session's tokens can still be found.
+        if ( $delete_tokens ) {
+            $this->_vault->delete( wp_get_session_token() );
         }
+        $this->reset_session();
         $this->clear_has_user_logged_in_previously();
     }
 
-    /** Determines if the session is still valid (i.e. hasn't been ended via a global backchannel sign-out) */
+    /**
+     * Determines if the visitor's WordPress login has a valid session: its tokens are stored and haven't
+     * expired, and the session hasn't been ended via a global backchannel sign-out.
+     */
     function is_session_valid( ) {
-        if ( ! empty( $_COOKIE['oidc_token_id'] ) ) {
-            $token_id = $_COOKIE['oidc_token_id'];
-            $state = get_transient( 'oidc_state_' . $token_id );
-            return ! ( ! $state );
-        }
-        return false;
+        return null !== $this->get_session();
+    }
+
+    /**
+     * Ends the sessions of a login.bcc.no session (backchannel logout), in every browser that uses it.
+     *
+     * @param string $sid
+     * @return bool Whether the sessions are ended (or there were none).
+     */
+    function end_session_by_sid( $sid ) {
+        $ended = $this->_vault->end_sid( $sid );
+        $this->reset_session();
+        return $ended;
+    }
+
+    /**
+     * Ends the sessions of the login with this state (the old backchannel logout).
+     *
+     * @param string $state
+     * @return bool Whether the sessions are ended (or there were none).
+     */
+    function end_session_by_state( $state ) {
+        $ended = $this->_vault->end_state( $state );
+        $this->reset_session();
+        return $ended;
     }
 
 
@@ -154,8 +187,8 @@ class BCC_Login_Client {
             ) );
 
             $tokens = $this->request_tokens( $code );
-            $id_token = $tokens['id_token'];
-            $access_token = $tokens['access_token'];
+            $id_token = $tokens['id_token'] ?? '';
+            $access_token = $tokens['access_token'] ?? '';
 
             $id_token_claims = BCC_Login_Token_Utility::get_token_claims( $id_token );
             $this->login_user( $id_token_claims, $access_token, $id_token, $state );
@@ -170,7 +203,7 @@ class BCC_Login_Client {
     private function login_user( $id_token_claims, $access_token, $id_token, $state  ) {
         $person_id = $id_token_claims['https://login.bcc.no/claims/personId'];
         $email = $id_token_claims['email'];
-        $sid = $id_token_claims['sid'];
+        $sid = $id_token_claims['sid'] ?? '';
 
         $email_verified = $id_token_claims['email_verified'] ?? null;
         $user = $this->get_user_by_identity( $person_id, $email, $email_verified );
@@ -197,43 +230,73 @@ class BCC_Login_Client {
         // Login the found / created user.
         $expiration = (int) $id_token_claims['exp'];
         $manager = WP_Session_Tokens::get_instance( $user->ID );
-        $token = $manager->create( $expiration );
 
-        // Save access token to session
-        $this->save_oidc_session_state( $expiration, $access_token, $id_token, $sid, $state );
+        // The person may already be logged in to WordPress in this browser, e.g. when a site of the network that
+        // logs in with another client needs tokens of its own. They keep that session: a new one would replace
+        // the login cookie, and with it the tokens of the other sites, which would then have to log in again.
+        $person = $this->_vault->person( $id_token_claims['sub'] ?? '' );
+        $token = $this->get_session_token_of_person( $manager, $person, $expiration );
+        $is_new_session = '' === $token;
+
+        if ( $is_new_session ) {
+            $attach_person = function ( $session ) use ( $person ) {
+                $session['bcc_login_person'] = $person;
+                return $session;
+            };
+            add_filter( 'attach_session_information', $attach_person );
+            $token = $manager->create( $expiration );
+            remove_filter( 'attach_session_information', $attach_person );
+        }
+
+        // Seal the tokens with the session's token, which only the login cookie carries. Without them the
+        // session wouldn't be valid, and the next page would start the login again.
+        if ( ! $this->_vault->save( $token, $user->ID, $sid, $state, $access_token, $id_token, $expiration ) ) {
+            if ( $is_new_session ) {
+                $manager->destroy( $token );
+            }
+            error_log( 'BCC Login: Could not store the tokens of a login (a token is missing, the ID token has expired or encryption failed).' );
+            wp_die( esc_html__( 'The login could not be completed. Please try again later.', 'bcc-login' ) );
+        }
+        $this->reset_session();
 
         // You did great, have a cookie!
         wp_set_auth_cookie( $user->ID, false, '', $token );
         do_action( 'wp_login', $user->user_login, $user );
     }
 
-    function save_oidc_session_state( $expiration, $access_token, $id_token, $sid, $state ) {
-        if ( ! empty( $access_token ) ) {
-            $length = 16;
-            $strong_result = false;
-            $token_id = '';
-            if ( ! empty ($sid) ) {
-                // Keyed with this site's salt, so the handle is different on every site.
-                $token_id = hash_hmac( 'sha256', $sid, wp_salt( 'auth' ) );
-            } else {
-                $token_id = base64_encode( openssl_random_pseudo_bytes($length, $strong_result) );
-                if(!$strong_result) error_log('Token_id not random enough! openssl_random_pseudo_bytes($length, $strong_result) was used to generate a cryptographically secure token_id, but the function concluded that it\'s not secure enough. Please read https://www.php.net/manual/en/function.openssl-random-pseudo-bytes.php');
-            }
-            
-            $timeout = ( (int) $expiration ) - time();
+    
+    /**
+     * The token of the WordPress session this browser already has, if it's one of the user's and the same
+     * person logged in to it. It then lasts at least until the new tokens expire. '' otherwise.
+     *
+     * @param WP_Session_Tokens $manager    The user's sessions.
+     * @param string            $person     Who the login is for, see BCC_Login_Session_Vault::person().
+     * @param int               $expiration When the new tokens expire.
+     * @return string
+     */
+    private function get_session_token_of_person( $manager, $person, $expiration ) {
+        $token = wp_get_session_token();
+        $session = '' !== $person && '' !== $token ? $manager->get( $token ) : null;
 
-            setcookie( 'oidc_token_id', $token_id, $expiration, '/' , '', true, true );
-            set_transient( 'oidc_access_token_' . $token_id, $access_token, $timeout );
-            set_transient( 'oidc_state_' . $token_id, $state, $timeout );
-            set_transient( 'oidc_token_id_' . $state, $token_id, $timeout );
+        if ( ! is_array( $session ) || ! hash_equals( $person, (string) ( $session['bcc_login_person'] ?? '' ) ) ) {
+            return '';
+        }
 
-            if ( ! empty( $id_token ) ) {
-                set_transient( 'oidc_id_token_' . $token_id, $id_token, $timeout );
+        if ( (int) ( $session['expiration'] ?? 0 ) < $expiration ) {
+            $session['expiration'] = $expiration;
+            $manager->update( $token, $session );
+
+            // update() returns nothing, so read it back. If the session couldn't be extended, it would end
+            // before the new tokens: a new session lasts as long as they do.
+            $updated = $manager->get( $token );
+            if ( ! is_array( $updated ) || (int) ( $updated['expiration'] ?? 0 ) < $expiration ) {
+                return '';
             }
         }
+
+        return $token;
     }
 
-    
     /** Set a long-lived cookie indicating that the user has logged in previously */
     function set_has_user_logged_in_previously() {
         $cookieName = 'wp_has_logged_in';
@@ -472,25 +535,101 @@ class BCC_Login_Client {
         return $result;
     }
 
-    public function get_current_user_person_uid() {
-        $token = ''; 
-        if (isset($_COOKIE['oidc_token_id'])) {
-            $token_id = $_COOKIE['oidc_token_id'];
+    /**
+     * The current visitor's session: the tokens of their WordPress login and the claims in them, or null if
+     * they aren't logged in or their login has no valid session (see is_session_valid()).
+     *
+     * The visibility checks ask for it many times per request, so it's decrypted once and loaded again only
+     * when the user or their login changes. It has no side effects, so it's safe while a page is rendered.
+     *
+     * @return array{access_token: string, id_token: string, access_claims: array, id_claims: array}|null
+     */
+    private function get_session() {
+        $user_id = get_current_user_id();
+        $wp_token = $user_id ? wp_get_session_token() : '';
+        $session_for = $user_id . '|' . hash( 'sha256', $wp_token );
 
-            if ( ! empty( $token_id ) ) {
-                $token = get_transient( 'oidc_access_token_' . $token_id );
+        if ( $session_for !== $this->_session_for ) {
+            $this->_session_for = $session_for;
+            $this->_session = null;
+
+            $tokens = $this->_vault->load( $wp_token, $user_id );
+            if ( $tokens ) {
+                $this->_session = $tokens + array(
+                    'access_claims' => (array) BCC_Login_Token_Utility::get_token_claims( $tokens['access_token'] ),
+                    'id_claims'     => (array) BCC_Login_Token_Utility::get_token_claims( $tokens['id_token'] ),
+                );
             }
-
-            if ( empty( $token ) ) {
-                return false;
-            }
-
-            $claims = BCC_Login_Token_Utility::get_token_claims( $token );
-
-            return $claims['https://login.bcc.no/claims/personUid'];
         }
 
-        return false;
+        return $this->_session;
+    }
+
+    /** Loads the session again the next time it's needed, e.g. after it was stored or ended. */
+    private function reset_session() {
+        $this->_session = null;
+        $this->_session_for = null;
+    }
+
+    /**
+     * The access token of the current visitor, or '' if their WordPress login has no valid session.
+     *
+     * @return string
+     */
+    public function get_current_access_token() {
+        $session = $this->get_session();
+        return $session ? $session['access_token'] : '';
+    }
+
+    /**
+     * The ID token of the current visitor, or '' if their WordPress login has no valid session.
+     *
+     * @return string
+     */
+    public function get_current_id_token() {
+        $session = $this->get_session();
+        return $session ? $session['id_token'] : '';
+    }
+
+    /**
+     * The claims in the current visitor's ID token (e.g. given_name), or an empty array if their WordPress
+     * login has no valid session.
+     *
+     * @return array
+     */
+    public function get_current_id_token_claims() {
+        $session = $this->get_session();
+        return $session ? $session['id_claims'] : array();
+    }
+
+    /**
+     * Earlier versions stored the tokens as transients named after the 'oidc_token_id' cookie, and some themes
+     * read them from there, e.g. get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] ). For a logged-in
+     * visitor this keeps that working: those reads get the tokens of their session, and nothing is stored for it.
+     * Themes should use get_current_access_token(), get_current_id_token() or get_current_id_token_claims()
+     * (via bcc_login()->get_client()) instead, as this will be removed.
+     *
+     * An 'oidc_token_id' cookie that an earlier version set is ignored, so such reads can't reach tokens that
+     * are still in the database.
+     *
+     * Only for pages the theme renders: scripts that load WordPress themselves, like the old BCC Signon
+     * plugin's access-token.php, which keeps what it reads in the PHP session, don't get the tokens.
+     */
+    function add_legacy_token_compat() {
+        unset( $_COOKIE['oidc_token_id'] );
+
+        if ( ! wp_using_themes() || ! is_user_logged_in() ) {
+            return;
+        }
+
+        $_COOKIE['oidc_token_id'] = self::LEGACY_TOKEN_ID;
+        add_filter( 'pre_transient_oidc_access_token_' . self::LEGACY_TOKEN_ID, array( $this, 'get_current_access_token' ) );
+        add_filter( 'pre_transient_oidc_id_token_' . self::LEGACY_TOKEN_ID, array( $this, 'get_current_id_token' ) );
+    }
+
+    public function get_current_user_person_uid() {
+        $session = $this->get_session();
+        return $session['access_claims']['https://login.bcc.no/claims/personUid'] ?? false;
     }
 
     public function get_current_user_level() {
@@ -503,24 +642,13 @@ class BCC_Login_Client {
     }
 
     public function get_user_level_based_on_claims() {
-        $token = '';
-
-        // Check if oidc token is available
-        if (!isset($_COOKIE['oidc_token_id'])) {
+        // Without a valid session there are no claims
+        $session = $this->get_session();
+        if ( ! $session ) {
             return BCC_Login_Visibility::VISIBILITY_PUBLIC;
         }
 
-        // Check if oidc token is valid (still stored in transient)
-        $token_id = $_COOKIE['oidc_token_id'];
-        if ( ! empty( $token_id ) ) {
-            $token = get_transient( 'oidc_id_token_' . $token_id );
-        }
-        if ( empty( $token ) ) {
-            return BCC_Login_Visibility::VISIBILITY_PUBLIC;
-        }
-
-        // Get token claims
-        $claims = BCC_Login_Token_Utility::get_token_claims( $token );
+        $claims = $session['id_claims'];
 
         // Check if users member organization matches site member organization
         if (isset($claims[$this->_settings->member_organization_claim_type]))

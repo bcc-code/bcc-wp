@@ -217,6 +217,15 @@ class BCC_Login_Visibility {
             return;
         }
 
+        // Not content: bcc-login's own endpoints - only the names it serves, which
+        // 'BCC_Login_Endpoints::serve_endpoint()' answers right after this, before
+        // anything else the URL asks for is rendered. They also answer when the
+        // session has expired: a token endpoint then returns '', which a widget's
+        // fetch can handle, rather than redirecting it to the login.
+        if ( in_array( get_query_var( 'bcc-login' ), BCC_Login_Endpoints::ENDPOINTS, true ) ) {
+            return;
+        }
+
         $visited_url = add_query_arg( $wp->query_vars, home_url( $wp->request ) );
 
         // Include magic link token from URL to the visited URL
@@ -229,9 +238,10 @@ class BCC_Login_Visibility {
 
         $session_is_valid = $this->_client->is_session_valid();
 
-        // Initiate new login if session has expired
+        // Initiate new login if session has expired. Its tokens are kept: if they only couldn't be read
+        // (e.g. the object cache was briefly unavailable), they're still there for the next request.
         if ( is_user_logged_in() && !$session_is_valid ) {
-            $this->_client->end_login();
+            $this->_client->end_login( false );
             wp_safe_redirect( wp_login_url($visited_url) );
             exit;
         }
@@ -250,15 +260,12 @@ class BCC_Login_Visibility {
             return;
         }
 
-        // Not content: bcc-login's own endpoints - only the names it serves, which
-        // 'BCC_Login_Endpoints::serve_endpoint()' answers right after this, before
-        // anything else the URL asks for is rendered - and the site's robots.txt
-        // and favicon.ico. Not '?robots=1' on another URL: what that renders is up
-        // to other handlers, core's sitemaps for one.
-        $is_endpoint = in_array( get_query_var( 'bcc-login' ), BCC_Login_Endpoints::ENDPOINTS, true );
-        $is_robots   = ( is_robots() || is_favicon() ) && in_array( $wp->request, array( 'robots.txt', 'favicon.ico' ), true );
+        // Not content either: the site's robots.txt and favicon.ico. Not '?robots=1'
+        // on another URL: what that renders is up to other handlers, core's
+        // sitemaps for one.
+        $is_robots = ( is_robots() || is_favicon() ) && in_array( $wp->request, array( 'robots.txt', 'favicon.ico' ), true );
 
-        if ( $is_endpoint || $is_robots ) {
+        if ( $is_robots ) {
             return;
         }
 

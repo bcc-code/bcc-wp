@@ -6,7 +6,26 @@ However, it is still possible to access the OIDC `identity token` and `access to
 
 * *OIDC Identity Token*: https://[your domain]/?bcc-login=id-token
 * *OAuth Access Token*: https://[your domain]/?bcc-login=access-token
+* *Claims of the identity token, as JSON*: https://[your domain]/?bcc-login=user-profile
 
-These endpoints are used by the BCC Widgets (such as topbar) to create a personalized experience.
+These endpoints are used by the BCC Widgets (such as topbar) to create a personalized experience. They only return the tokens to a browser that is logged in to WordPress, and return an empty response otherwise.
 
 To view the contents of these tokens a tool such as  [jwt.io](https://jwt.io) can be used.
+
+## In PHP (themes and plugins)
+
+```php
+if ( function_exists( 'bcc_login' ) ) {
+    $client = bcc_login()->get_client();
+
+    $claims       = $client->get_current_id_token_claims(); // e.g. $claims['given_name'], or an empty array
+    $id_token     = $client->get_current_id_token();        // '' if the visitor has no session
+    $access_token = $client->get_current_access_token();    // '' if the visitor has no session
+}
+```
+
+## How the tokens are stored
+
+The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone.
+
+Earlier versions stored the tokens in plain text, as the transients `oidc_access_token_<id>` and `oidc_id_token_<id>` named after the `oidc_token_id` cookie. Reading them that way, e.g. `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works on pages the theme renders, for a visitor who is logged in, but is deprecated and will be removed: use the functions above instead.

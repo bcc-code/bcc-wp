@@ -4,12 +4,10 @@
 header( 'Content-Type: text/plain; charset=utf-8' );
 header( 'X-Content-Type-Options: nosniff' );
 
-$token = '';
-$token_id = $_COOKIE['oidc_token_id'] ?? '';
+$token = bcc_login()->get_client()->get_current_access_token();
 
-if ( ! empty( $token_id ) ) {
+if ( '' !== $token ) {
     setcookie('wordpress_nocache', 'true');
-    $token = get_transient( 'oidc_access_token_' . $token_id );
 }
 
 echo $token;

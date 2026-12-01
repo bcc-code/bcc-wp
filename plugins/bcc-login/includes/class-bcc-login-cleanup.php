@@ -3,7 +3,8 @@
 /**
  * Daily background task (WP-Cron) that deletes user data left behind by older versions of the plugin:
  * the user meta of users that no longer exist (older versions of "Delete subscribers" only removed the
- * users and their role), and the tokens and claims of the old OpenID Connect Generic plugin.
+ * users and their role), the tokens and claims of the old OpenID Connect Generic plugin, and the tokens
+ * that older versions of this plugin stored in plain text.
  *
  * It keeps running rather than running once, so the data is also removed when it comes back,
  * e.g. from a restored backup or a database pushed from another environment.
@@ -11,9 +12,12 @@
 class BCC_Login_Cleanup {
     const CRON_HOOK = 'bcc_login_cleanup';
     const MISSING_USERS_OPTION = 'bcc_login_missing_users';
+    const LEGACY_TOKENS_HOOK = 'bcc_login_delete_legacy_tokens';
+    const LEGACY_TOKENS_OPTION = 'bcc_login_legacy_tokens_deleted';
 
     function __construct() {
         add_action( self::CRON_HOOK, array( __CLASS__, 'run' ) );
+        add_action( self::LEGACY_TOKENS_HOOK, array( __CLASS__, 'delete_legacy_tokens_after_update' ) );
 
         // WordPress doesn't run activation hooks on plugin updates,
         // so the task is scheduled by the first request that loads this code.
@@ -24,10 +28,17 @@ class BCC_Login_Cleanup {
         if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
             wp_schedule_event( time(), 'daily', self::CRON_HOOK );
         }
+
+        // The tokens that older versions stored in plain text are deleted right after the update, not only
+        // with the next daily run.
+        if ( ! get_option( self::LEGACY_TOKENS_OPTION ) && ! wp_next_scheduled( self::LEGACY_TOKENS_HOOK ) ) {
+            wp_schedule_single_event( time(), self::LEGACY_TOKENS_HOOK );
+        }
     }
 
     static function unschedule() {
         wp_clear_scheduled_hook( self::CRON_HOOK );
+        wp_clear_scheduled_hook( self::LEGACY_TOKENS_HOOK );
     }
 
     static function run() {
@@ -38,6 +49,24 @@ class BCC_Login_Cleanup {
         if ( false === self::delete_legacy_user_meta() ) {
             error_log( 'BCC Login: Could not delete the user meta of the OpenID Connect Generic plugin, retrying tomorrow.' );
         }
+
+        if ( false === self::delete_legacy_token_transients() ) {
+            error_log( 'BCC Login: Could not delete the tokens that older versions stored, retrying tomorrow.' );
+        }
+    }
+
+    static function delete_legacy_tokens_after_update() {
+        // Retried in an hour rather than with the next request: while the retry is scheduled, schedule()
+        // doesn't schedule it again.
+        if ( false === self::delete_legacy_token_transients() ) {
+            error_log( 'BCC Login: Could not delete the tokens that older versions stored, retrying in an hour.' );
+            wp_schedule_single_event( time() + HOUR_IN_SECONDS, self::LEGACY_TOKENS_HOOK );
+            return;
+        }
+
+        // Deleted, or skipped because BCC Signon stores its tokens under the same names. Once is enough here:
+        // the daily cleanup deletes any that come back, or once BCC Signon is deactivated.
+        update_option( self::LEGACY_TOKENS_OPTION, time(), true );
     }
 
     /**
@@ -158,5 +187,57 @@ class BCC_Login_Cleanup {
         }
 
         return $deleted;
+    }
+
+    /**
+     * Deletes the access and ID tokens that older versions stored in plain text as transients, and the
+     * transients that went with them: oidc_access_token_*, oidc_id_token_*, oidc_state_* and oidc_token_id_*.
+     * Not the states of logins in progress (oidc_auth_state_*).
+     *
+     * Only deletes rows in the database. With an object cache, the transients were stored there and expire
+     * within the lifetime of an ID token. Skipped while the old BCC Signon plugin is active, as it stores its
+     * tokens under the same names.
+     *
+     * @return int|false|null The number of deleted rows, false if a query failed (rows of earlier batches stay
+     *                        deleted), or null if skipped because BCC Signon or OpenID Connect Generic is active.
+     */
+    static function delete_legacy_token_transients() {
+        global $wpdb;
+
+        if ( class_exists( 'BCC_Signon' ) || class_exists( 'OpenID_Connect_Generic' ) ) {
+            return null;
+        }
+
+        // 'oidc_id_token' without an underscore also matches BCC Signon's 'oidc_id_token<id>'.
+        $names = array( 'oidc_access_token_', 'oidc_id_token', 'oidc_state_', 'oidc_token_id_' );
+
+        $deleted = 0;
+        $failed = false;
+        foreach ( $names as $name ) {
+            foreach ( array( '_transient_', '_transient_timeout_' ) as $prefix ) {
+                // In batches, so each statement only locks a few rows for a short time.
+                do {
+                    $result = $wpdb->query( $wpdb->prepare(
+                        "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT 1000",
+                        $wpdb->esc_like( $prefix . $name ) . '%'
+                    ) );
+
+                    if ( false === $result ) {
+                        $failed = true;
+                        break 3;
+                    }
+
+                    $deleted += $result;
+                } while ( 1000 === $result );
+            }
+        }
+
+        // A transient without an expiration is autoloaded, so it may also be in the cached options. Also after
+        // a failed query, as the rows of earlier batches are deleted.
+        if ( $deleted ) {
+            wp_cache_delete( 'alloptions', 'options' );
+        }
+
+        return $failed ? false : $deleted;
     }
 }
