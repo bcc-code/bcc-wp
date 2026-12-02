@@ -170,6 +170,37 @@ class BCC_Login_Widgets {
 
             return $html . PHP_EOL;
         } );
+
+        // "Hva lurer du på?": a greeting and a field for a question, which the topbar's search answers on its AI tab.
+        // Optionally with language="en" and examples="A first question?|A second question?". Only where the topbar
+        // shows: the widget hands the question to it, and has nothing for a visitor who isn't signed in.
+        add_shortcode( 'bcc-ask-ai', function ($attributes) {
+            if ( ! $this->should_show_topbar() ) {
+                return '';
+            }
+
+            $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
+
+            // The site provides get_culture(). Without it or a language here, the widget uses the language of the
+            // member's BCC profile, as the topbar does.
+            $language = $attributes['language'] ?? '';
+            if ( $language === '' && function_exists('get_culture') ) {
+                $language = get_culture();
+            }
+
+            $html =  '<div id="bcc-ask-ai"></div>';
+            $html .= '<script id="script-bcc-ask-ai" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+            $html .= 'data-language="' . esc_attr($language) . '" ';
+            // The site's own example questions, separated by "|", instead of the widget's
+            $examples = trim($attributes['examples'] ?? '');
+            if ( $examples !== '' ) {
+                $html .= 'data-examples="' . esc_attr($examples) . '" ';
+            }
+            // This widget has no /widgets/...Js URL.
+            $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/ask-ai.js') . '" defer></script>';
+
+            return $html . PHP_EOL;
+        } );
     }
 
     function add_fields_for_topbar_search() {
