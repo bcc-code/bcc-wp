@@ -135,15 +135,6 @@ class BCC_Login_Widgets {
             return $html . PHP_EOL;
         } );
 
-        add_shortcode( 'bcc-hidden-treasures', function () {
-            $html =  '<div id="bcc-hidden-treasures"></div>';
-            $html .= '<script id="script-bcc-hidden-treasures" data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" ';
-            $html .= 'data-language="' . esc_attr(get_culture()) . '" ';
-            $html .= 'src="'.$this->settings->widgets_base_url.'/widgets/HiddenTreasuresJs" defer></script>';
-
-            return $html . PHP_EOL;
-        } );
-
         // "Fra Skjulte Skatter", optionally with language="en", hide-header="true" and still-pictures="true". The same
         // embed serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token, and the
         // widget then shows its public layout.
