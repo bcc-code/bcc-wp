@@ -1508,12 +1508,15 @@ class BCC_Login_Visibility {
      */
     function filter_menu_items( $items ) {
         $level   = $this->_client->get_current_user_level();
+        // The ids of the removed items, as strings: an item's menu_item_parent comes from post meta as a string
+        // ("105") while its parent's ID is an integer (105), so a strict comparison of the two never matched.
         $removed = array();
 
         foreach ( $items as $key => $item ) {
-            // Don't render children of removed menu items.
-            if ( $item->menu_item_parent && in_array( $item->menu_item_parent, $removed, true ) ) {
-                $removed[] = $item->ID;
+            // Don't render children of removed menu items. The menu lists a parent before its children, so a child
+            // is checked after its parent; without this, a theme's menu shows it at the top level instead.
+            if ( $item->menu_item_parent && in_array( (string) $item->menu_item_parent, $removed, true ) ) {
+                $removed[] = (string) $item->ID;
                 unset( $items[ $key ] );
                 continue;
             }
@@ -1526,7 +1529,7 @@ class BCC_Login_Visibility {
 
                 // Hide public-only menu items for users who are logged in (including editors), but not in the Admin Dashboard
                 if ( $visibility == self::VISIBILITY_PUBLIC_ONLY && is_user_logged_in() && !is_admin() ) {
-                    $removed[] = $item->ID;
+                    $removed[] = (string) $item->ID;
                     unset( $items[ $key ] );
                     continue;
                 }
@@ -1537,7 +1540,7 @@ class BCC_Login_Visibility {
                 }
 
                 if ( $visibility && $visibility > $level ) {
-                    $removed[] = $item->ID;
+                    $removed[] = (string) $item->ID;
                     unset( $items[ $key ] );
                 }
 
