@@ -218,8 +218,8 @@ class BCC_Login_Cleanup {
 
     /**
      * Deletes the group memberships that older versions cached per person, in plain text and under the person's
-     * UID: coreapi_user_groups_*. They're now cached sealed with the person's session (see
-     * BCC_Login_Client::remember_for_session()).
+     * UID: coreapi_user_groups_*. They're now cached encrypted with a key derived from the person's UID, under a
+     * keyed hash of it (see BCC_Login_Client::remember_for_person()).
      *
      * Only deletes rows in the database. With an object cache, the transients were stored there and expire
      * within a day.

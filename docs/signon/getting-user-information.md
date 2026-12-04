@@ -44,6 +44,8 @@ The key must never change, or nothing stored under the anonymized UIDs matches i
 
 ## How the tokens are stored
 
-The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone. The same goes for the visitor's group memberships, which BCC Login caches with their session.
+The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone.
+
+The visitor's group memberships are cached for a day per person, encrypted with a key derived from their person UID and stored under a hash of it. All their sessions share the cache, but the database doesn't say whose it is or what it holds unless one already has that person's real UID.
 
 Earlier versions stored the tokens in plain text, as the transients `oidc_access_token_<id>` and `oidc_id_token_<id>` named after the `oidc_token_id` cookie. Reading them that way, e.g. `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works on pages the theme renders, for a visitor who is logged in, but is deprecated and will be removed: use the functions above instead.

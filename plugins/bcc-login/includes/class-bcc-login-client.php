@@ -374,7 +374,7 @@ class BCC_Login_Client {
     /**
      * Finds the WordPress user for a login: by anonymized person UID in the login field (the accounts that
      * "Create missing users" creates), then by person ID in the login field (the accounts it created before
-     * 1.3), then by email.
+     * 1.4), then by email.
      *
      * The lookups are exact (ignoring case). get_user_by( 'login' ) passes the value through
      * sanitize_user(), which drops characters, so a user only counts if their stored login or
@@ -661,37 +661,34 @@ class BCC_Login_Client {
     }
 
     /**
-     * Data about the current visitor, cached with their session and sealed like its tokens, so it can only be read
-     * during a request from their browser. Loaded with $load when it isn't cached yet, is older than $max_age, or
-     * the person was updated since (see person_updated()). Not cached without a valid session.
+     * Data about the current visitor, cached per person for all their sessions (on a network, for every site that
+     * asks for the same $name). Encrypted with a key derived from their person UID, so the database doesn't say
+     * whose it is or what it holds unless one already has that person's real UID. Loaded with $load when it isn't
+     * cached yet, is older than $max_age, or the person was updated since (see person_updated()). Not cached for a
+     * visitor without a valid session.
      *
      * @param string   $name    What's cached, e.g. 'groups|<the site's groups>'.
      * @param int      $max_age In seconds.
      * @param callable $load    Returns the data: anything wp_json_encode() keeps as it is (arrays, not objects).
      * @return mixed
      */
-    public function remember_for_session( $name, $max_age, callable $load ) {
-        $session = $this->get_session();
-        $person_uid = $session['access_claims']['https://login.bcc.no/claims/personUid'] ?? '';
-        if ( ! $session || ! is_string( $person_uid ) || '' === $person_uid ) {
+    public function remember_for_person( $name, $max_age, callable $load ) {
+        $person_uid = $this->get_current_user_person_uid();
+        if ( ! is_string( $person_uid ) || '' === $person_uid ) {
             return $load();
         }
 
-        $user_id = get_current_user_id();
-        $wp_token = wp_get_session_token();
-
-        $value = $this->_vault->load_cache( $wp_token, $user_id, $name, $person_uid, $max_age );
+        $value = $this->_vault->load_person_cache( $person_uid, $name, $max_age );
         if ( null === $value ) {
             $value = $load();
-            $this->_vault->save_cache( $wp_token, $user_id, $name, $value, $max_age );
+            $this->_vault->save_person_cache( $person_uid, $name, $value, $max_age );
         }
 
         return $value;
     }
 
     /**
-     * Marks what's cached for a person (see remember_for_session()) as outdated, in every session, e.g. after a
-     * person-update event.
+     * Marks what's cached for a person (see remember_for_person()) as outdated, e.g. after a person-update event.
      *
      * @param string $person_uid
      * @param int    $max_age The longest anything is cached for, in seconds.

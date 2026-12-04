@@ -184,9 +184,9 @@ class BCC_Coreapi_Client
     }
 
     /**
-     * The site groups a person is in, from Core API. Not cached here: who is in which group is only stored sealed
-     * with the person's session (see BCC_Login_Visibility::get_current_user_groups()). Before 1.3 this kept them
-     * in the coreapi_user_groups_<person uid> transients, which BCC_Login_Cleanup deletes.
+     * The site groups a person is in, from Core API. Not cached here: who is in which group is only stored
+     * encrypted with a key derived from the person's UID (see BCC_Login_Visibility::get_current_user_groups()).
+     * Before 1.4 this kept them in the coreapi_user_groups_<person uid> transients, which BCC_Login_Cleanup deletes.
      *
      * @param string $user_uid The person UID.
      * @return string[] Group UIDs.
