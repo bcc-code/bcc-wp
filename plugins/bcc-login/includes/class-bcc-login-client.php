@@ -237,10 +237,8 @@ class BCC_Login_Client {
             wp_die( 'User does not exist.' );
         }
 
-        // The person's own account (not a shared one, an administrator's or one created another way) gets the
-        // username it should have: the plain person ID for roles above subscriber, the anonymized person UID
-        // otherwise. An account created before 1.4 is converted first. Before the login cookie is set, which holds
-        // the username.
+        // A subscriber account the plugin created before 1.4 is converted, and gets the anonymized person UID as
+        // username (see BCC_Login_Accounts). Before the login cookie is set, which holds the username.
         $user = BCC_Login_Accounts::on_login( $user, $person_id, $anonymized_person_uid );
 
         // Login the found / created user.
@@ -346,7 +344,7 @@ class BCC_Login_Client {
      * Creates the account of a person ("Create missing users"), without anything that identifies them: the
      * username is their anonymized person UID, and it has no email or name (WordPress shows the username as the
      * name). Their name is in the claims while they visit, see get_current_id_token_claims(). Marked as the
-     * plugin's (see BCC_Login_Accounts), which renames it to the person ID if they get a role above subscriber.
+     * plugin's (see BCC_Login_Accounts). It keeps its username if the person gets another role later.
      *
      * @param string $anonymized_person_uid See anonymize_person_uid().
      * @return WP_User

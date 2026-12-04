@@ -25,9 +25,9 @@ grep -rnE "oidc_token_id|oidc_id_token|oidc_access_token|oidc_state_|coreapi_use
 ## Changes in 1.4
 
 - **New: anonymized person UID** for storing anything per person. See [Storing something per person](getting-user-information.md#storing-something-per-person).
-- **Accounts from "Create missing users" no longer hold names or email,** and older ones are converted once. Administrators' accounts are left alone. See [Accounts BCC Login creates](configuration.md#accounts-bcc-login-creates).
-  - **Their username changes at the person's next login,** which logs them out of their other browsers once and changes their author URL.
-  - **Code affected:** anything that emails these users, shows their names, or finds them by their old username.
+- **Accounts from "Create missing users" no longer hold names or email.** Older ones that are still subscribers are converted once; accounts with a higher role keep their email and names. See [Accounts BCC Login creates](configuration.md#accounts-bcc-login-creates).
+  - **A converted account's username changes at the person's next login,** which logs them out of their other browsers once.
+  - **Code affected:** anything that emails these subscribers, shows their names, or finds them by their old username.
 - **Group memberships** are cached per person, encrypted. The `coreapi_user_groups_*` transients are gone, and `BCC_Coreapi_Client::get_groups_for_user()` no longer caches.
 
 ## Changes in 1.3

@@ -1,33 +1,30 @@
 <?php
 
 /**
- * The accounts BCC Login creates for people ("Create missing users"), and the one-time conversion of the accounts
- * it created before 1.4.
+ * The accounts BCC Login creates for people ("Create missing users"), and the one-time conversion of the
+ * subscriber accounts it created before 1.4.
  *
- * An account the plugin manages carries the user meta 'bcc_login_account':
- * - 'anonymous': nothing identifies the person. The username (and URL slug) is their anonymized person UID, and it
- *   has no email or name: WordPress shows the username as the name.
- * - 'person-id': the account of someone with a role above subscriber on any site of the network (or a network
- *   administrator). Its username is their plain person ID, so the account can be linked to the person if that's ever
- *   needed. It has no email, first or last name either, but keeps its display name and nickname (e.g. for bylines).
- *   It stays a 'person-id' account if the role is lowered later, so what it did stays linked to the person.
- * Accounts without the meta (created another way, or by the plugin before 1.4 and not converted) aren't changed.
+ * An account the plugin manages carries the user meta 'bcc_login_account' = 'anonymous': nothing identifies the
+ * person. Its username (and URL slug) is their anonymized person UID, and it has no email or name: WordPress shows
+ * the username as the name. It keeps that username if the person later gets another role. Accounts without the meta
+ * aren't changed.
  *
  * Before 1.4 the plugin created accounts with the person ID as username and the person's email and names. The
- * conversion picks those out by their shape: a username of only digits (a person ID), and a nickname other than the
- * username. The plugin set the nickname to the person's given name, where WordPress's own user screens, WP-CLI and
- * hosting dashboards leave it the username. Administrators (on any site, and network administrators) and the
- * plugin's shared accounts are left as they are.
+ * conversion picks out those of them that are still at subscriber level, by their shape: a username of only digits
+ * (a person ID), a nickname other than the username, and no role above subscriber on any site of the network. The
+ * plugin set the nickname to the person's given name, where WordPress's own user screens, WP-CLI and hosting
+ * dashboards leave it the username. Accounts with a role above subscriber (editors, authors, administrators...),
+ * network administrators, the plugin's shared accounts and accounts created another way are left as they are, with
+ * their email and names.
  *
- * The conversion runs once per installation (WP-Cron) and removes the email and names right away. The username
- * stays the person ID until the person's next login: the anonymized person UID can only be worked out then, as
- * their real UID isn't stored. An account that's renamed is logged out of the person's other browsers once, as the
- * WordPress login cookie holds the username.
+ * The conversion runs once per installation (WP-Cron) and removes the email and names right away. The username stays
+ * the person ID until the person's next login, as the anonymized person UID can only be worked out then: their real
+ * UID isn't stored. The renaming logs the person out of their other browsers once, as the WordPress login cookie
+ * holds the username.
  */
 class BCC_Login_Accounts {
     const META = 'bcc_login_account';
     const ANONYMOUS = 'anonymous';
-    const PERSON_ID = 'person-id';
 
     const CONVERSION_HOOK = 'bcc_login_convert_accounts';
     const CONVERTED_OPTION = 'bcc_login_accounts_converted';
@@ -64,8 +61,8 @@ class BCC_Login_Accounts {
     }
 
     /**
-     * Brings a person's account up to date when they log in: converts it if the plugin created it before 1.4, and
-     * gives it the username it should have (see the class description).
+     * Brings a person's account up to date when they log in: converts it if the plugin created it before 1.4 and it's
+     * still at subscriber level, and gives a converted account its anonymized username.
      *
      * @param WP_User $user                  The account the login found or created.
      * @param string  $person_id             From the ID token.
@@ -74,39 +71,37 @@ class BCC_Login_Accounts {
      */
     static function on_login( $user, $person_id, $anonymized_person_uid ) {
         $person_id = (string) $person_id;
-        $kind = (string) get_user_meta( $user->ID, self::META, true );
+        $anonymized_person_uid = (string) $anonymized_person_uid;
 
-        // Created by the plugin before 1.4, and not converted yet: only if it's this person's (their person ID is
-        // its username).
-        if ( '' === $kind ) {
+        if ( self::ANONYMOUS !== (string) get_user_meta( $user->ID, self::META, true ) ) {
+            // Created by the plugin before 1.4, and not converted yet: only if it's this person's (their person ID
+            // is its username).
             if ( '' === $person_id || $user->user_login !== $person_id || ! self::is_legacy_account( $user ) ) {
                 return $user;
             }
-
-            $kind = self::convert( $user );
-            if ( '' === $kind ) {
+            if ( ! self::convert( $user ) ) {
                 return $user;
             }
             $user = get_user_by( 'id', $user->ID ) ?: $user;
         }
 
-        if ( self::ANONYMOUS === $kind && self::has_role_above_subscriber( $user->ID ) ) {
-            $kind = self::PERSON_ID;
-            update_user_meta( $user->ID, self::META, self::PERSON_ID );
-        }
-
-        $username = self::PERSON_ID === $kind ? $person_id : (string) $anonymized_person_uid;
-        if ( '' !== $username && $user->user_login !== $username ) {
-            $user = self::rename( $user, $username );
+        // A converted account still has the person ID as username (see the class description), unless the person
+        // got a role above subscriber since: then it's left as it is.
+        if (
+            '' !== $anonymized_person_uid
+            && $user->user_login === $person_id
+            && ! self::has_role_above_subscriber( $user->ID )
+        ) {
+            $user = self::rename( $user, $anonymized_person_uid );
         }
 
         return $user;
     }
 
     /**
-     * The one-time conversion of the accounts the plugin created before 1.4 (WP-Cron, once per installation: a
-     * network shares its users). Goes through the accounts in order and remembers how far it got, for up to 20
-     * seconds per run, and schedules the next run until it's done.
+     * The one-time conversion of the subscriber accounts the plugin created before 1.4 (WP-Cron, once per
+     * installation: a network shares its users). Goes through the accounts in order and remembers how far it got,
+     * for up to 20 seconds per run, and schedules the next run until it's done.
      */
     static function convert_accounts() {
         global $wpdb;
@@ -134,9 +129,9 @@ class BCC_Login_Accounts {
 
                 if (
                     $user
-                    && '' === (string) get_user_meta( $user->ID, self::META, true )
+                    && self::ANONYMOUS !== (string) get_user_meta( $user->ID, self::META, true )
                     && self::is_legacy_account( $user )
-                    && '' === self::convert( $user )
+                    && ! self::convert( $user )
                 ) {
                     // Tried again in an hour, from this account.
                     update_site_option( self::PROGRESS_OPTION, $up_to );
@@ -160,8 +155,8 @@ class BCC_Login_Accounts {
     }
 
     /**
-     * Whether the plugin created the account before 1.4 (see the class description), and it's not an
-     * administrator's.
+     * Whether the plugin created the account before 1.4 and it's still at subscriber level (see the class
+     * description).
      *
      * @param WP_User $user
      * @return bool
@@ -184,7 +179,7 @@ class BCC_Login_Accounts {
             return false;
         }
 
-        return ! self::is_administrator( $user->ID );
+        return ! self::has_role_above_subscriber( $user->ID );
     }
 
     /**
@@ -198,50 +193,36 @@ class BCC_Login_Accounts {
     }
 
     /**
-     * Whether the user is an administrator on any site of the network, or a network administrator.
-     *
-     * @param int $user_id
-     * @return bool
-     */
-    static function is_administrator( $user_id ) {
-        return is_super_admin( $user_id ) || in_array( 'administrator', self::roles_everywhere( $user_id ), true );
-    }
-
-    /**
-     * Converts an account the plugin created before 1.4: removes its email and first and last name, and unless it's
-     * a 'person-id' account, shows its username as its name.
+     * Converts a subscriber account the plugin created before 1.4: removes its email and first and last name, and
+     * shows its username as its name.
      *
      * Written to the database directly rather than with wp_update_user(), which would email the old address that
      * it changed.
      *
      * @param WP_User $user
-     * @return string The account's kind, or '' if it couldn't be converted.
+     * @return bool Whether it was converted.
      */
     private static function convert( $user ) {
         global $wpdb;
 
-        $kind = self::has_role_above_subscriber( $user->ID ) ? self::PERSON_ID : self::ANONYMOUS;
-
-        $fields = array( 'user_email' => '' );
-        if ( self::ANONYMOUS === $kind ) {
-            $fields['display_name'] = $user->user_login;
-        }
+        $fields = array(
+            'user_email'   => '',
+            'display_name' => $user->user_login,
+        );
 
         if ( false === $wpdb->update( $wpdb->users, $fields, array( 'ID' => $user->ID ) ) ) {
-            return '';
+            return false;
         }
 
         update_user_meta( $user->ID, 'first_name', '' );
         update_user_meta( $user->ID, 'last_name', '' );
-        if ( self::ANONYMOUS === $kind ) {
-            update_user_meta( $user->ID, 'nickname', $user->user_login );
-        }
+        update_user_meta( $user->ID, 'nickname', $user->user_login );
 
         // Last, so an account that's only partly converted is converted again.
-        update_user_meta( $user->ID, self::META, $kind );
+        update_user_meta( $user->ID, self::META, self::ANONYMOUS );
         clean_user_cache( $user );
 
-        return $kind;
+        return true;
     }
 
     /**
@@ -286,7 +267,7 @@ class BCC_Login_Accounts {
     }
 
     /**
-     * A URL slug for the username that no other account has, as WordPress makes them (e.g. '12345-2').
+     * A URL slug for the username that no other account has, as WordPress makes them (e.g. 'abc-2').
      */
     private static function unique_nicename( $username, $user_id ) {
         global $wpdb;
