@@ -281,6 +281,8 @@ class BCC_Login_Widgets {
         $drawer_menus = trim( (string) ( $attributes['drawer-menu'] ?? '' ) );
         $drawer = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_drawer_menu', $drawer_menus === '' ? array() : $this->get_topbar_menu( $drawer_menus ), $attributes ) );
 
+        $logo = $this->get_topbar_logo( $attributes );
+
         $hide_sign_in = filter_var( $attributes['hide-sign-in'] ?? false, FILTER_VALIDATE_BOOLEAN );
         $hide_site_search = filter_var( $attributes['hide-site-search'] ?? false, FILTER_VALIDATE_BOOLEAN );
 
@@ -301,6 +303,12 @@ class BCC_Login_Widgets {
         $html .= 'data-languages="' . esc_attr(wp_json_encode($languages, $json_flags)) . '" ';
         if ( $drawer ) {
             $html .= 'data-drawer-menu="' . esc_attr(wp_json_encode($drawer, $json_flags)) . '" ';
+        }
+        // Without the site's logo, the widget's own: the BCC logo, to bcc.no
+        if ( $logo['url'] !== '' ) {
+            $html .= 'data-logo="' . esc_url($logo['url']) . '" ';
+            $html .= 'data-logo-href="' . esc_url($logo['href']) . '" ';
+            $html .= 'data-logo-alt="' . esc_attr($logo['alt']) . '" ';
         }
         if ( ! $hide_sign_in ) {
             $html .= 'data-login-url="' . esc_url($login_url) . '" ';
@@ -342,6 +350,44 @@ class BCC_Login_Widgets {
      * with the search parameter last and empty: the widget adds the encoded words to the end. Not add_query_arg(),
      * which writes an empty parameter without its "=".
      */
+    /**
+     * The site's logo for the BCC topbar v2: the theme's (Customizer → Site Identity; in a block theme the Site Logo
+     * block, which WordPress returns as the same theme mod), to the front page in the page's language, named after
+     * the site. An empty url keeps the BCC logo. The shortcode's `logo` gives the bar another image ("" for the BCC
+     * logo) and `logo-href` another link; the filter `bcc_topbar_v2_logo` can change all three.
+     */
+    private function get_topbar_logo( $attributes ) {
+        if ( array_key_exists( 'logo', $attributes ) ) {
+            $url = trim( (string) $attributes['logo'] );
+        } else {
+            $logo_id = (int) get_theme_mod( 'custom_logo' );
+            $url = $logo_id ? (string) wp_get_attachment_image_url( $logo_id, 'full' ) : '';
+        }
+        $href = trim( (string) ( $attributes['logo-href'] ?? '' ) );
+
+        $logo = apply_filters( 'bcc_topbar_v2_logo', array(
+            'url'  => $url,
+            'href' => $href !== '' ? $href : $this->get_front_page_url(),
+            // Stored escaped (&amp;); esc_attr() escapes it once when it is printed
+            'alt'  => html_entity_decode( wp_strip_all_tags( (string) get_bloginfo( 'name' ) ), ENT_QUOTES, 'UTF-8' ),
+        ), $attributes );
+
+        $logo = is_array( $logo ) ? $logo : array();
+        return array(
+            'url'  => trim( (string) ( $logo['url'] ?? '' ) ),
+            'href' => trim( (string) ( $logo['href'] ?? '' ) ),
+            'alt'  => trim( (string) ( $logo['alt'] ?? '' ) ),
+        );
+    }
+
+    /** The site's front page in the page's language (Polylang or WPML), else its front page */
+    private function get_front_page_url() {
+        if ( function_exists( 'pll_home_url' ) ) {
+            return (string) pll_home_url();
+        }
+        return (string) apply_filters( 'wpml_home_url', home_url( '/' ) );
+    }
+
     private function get_site_search_url() {
         $home = home_url( '/' );
         return $home . ( false === strpos( $home, '?' ) ? '?' : '&' ) . 's=';
