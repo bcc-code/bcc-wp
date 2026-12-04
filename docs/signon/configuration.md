@@ -23,7 +23,21 @@
 
 It is strongly discouraged to enable the *OIDC_CREATE_USERS* setting. This function will create users in Wordpress every time a new user logs in. Enabling this function can both result in poorer performance (due to less effective caching) and also result in GDPR infringement (storing personal data without a legitimate reason).
 
-Since BCC Login 1.4 the accounts it creates hold no email or name: the username is the person's [anonymized person UID](getting-user-information.md#storing-something-per-person), and WordPress shows it as their name. Accounts with a role above subscriber get the plain person ID as username instead, so they can be linked to the person. Accounts created by earlier versions are converted once, except administrators' accounts. See [Upgrading BCC Login](upgrading.md#_1-4-person-accounts-no-longer-hold-names-or-email).
+### Accounts BCC Login creates
+
+With *OIDC_CREATE_USERS* on, each person gets an account at their first login (since 1.4):
+
+| Account | Username | Email and name |
+|---|---|---|
+| Subscriber | Anonymized person UID | None. WordPress shows the username as the name. |
+| Role above subscriber (on any site, or network admin) | Person ID, so it can be linked to the person | No email or first/last name. The display name is kept, e.g. for bylines. |
+
+- **When the username changes:** at the person's next login after their role changes. An account that has had the person ID keeps it.
+- **Where the name comes from:** use `get_current_id_token_claims()` while the person visits.
+- **Accounts created before 1.4** are converted once after the update: email and names are removed, and the username changes at the person's next login.
+  - **Only BCC Login's own accounts:** username is a person ID (only digits), and the nickname differs from the username.
+  - **Never touched:** administrators' accounts, the shared member and subscriber accounts, and accounts created any other way (e.g. by hand or by the hosting provider).
+- **Managed accounts are marked** with the user meta `bcc_login_account`.
 
 ## Default Content Access
 

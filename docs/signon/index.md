@@ -18,6 +18,8 @@ This tutorial will explain you how to implement BCC Signon on a WordPress websit
 This a shortened version of the detailed documentation. If you encounter problems, check out the detailed documentation
 and [the troubleshooting page](troubleshooting)
 
+Updating a site that already uses BCC Login? See [Upgrading BCC Login](upgrading).
+
 1. Download the latest version of `bcc-login.zip` on [GitHub](https://github.com/bcc-code/bcc-wp/releases/latest).
 2. Add `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` as environment variables or constants in `wp-config.php`, using the values supplied by IT support.  
   
