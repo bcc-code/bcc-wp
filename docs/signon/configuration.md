@@ -23,6 +23,20 @@
 
 It is strongly discouraged to enable the *OIDC_CREATE_USERS* setting. This function will create users in Wordpress every time a new user logs in. Enabling this function can both result in poorer performance (due to less effective caching) and also result in GDPR infringement (storing personal data without a legitimate reason).
 
+### Accounts BCC Login creates
+
+With *OIDC_CREATE_USERS* on, each person gets an account at their first login. Since 1.4 its username is their [anonymized person UID](getting-user-information.md#storing-something-per-person), and it has no email or name: WordPress shows the username as the name. Use `get_current_id_token_claims()` for the person's name while they visit.
+
+**Accounts created before 1.4** (person ID as username, with email and names) are converted once after the update:
+
+- **Converted:** BCC Login's own accounts that are still subscribers. Their email and names are removed right away, and the username becomes the anonymized person UID at the person's next login.
+- **Recognised by:** a username of only digits (a person ID), and a nickname that differs from it.
+- **Never touched, keeping their email and names:**
+  - accounts with a role above subscriber on any site (contributors, authors, editors, administrators), and network administrators;
+  - the shared member and subscriber accounts;
+  - accounts created any other way, e.g. by hand or by the hosting provider.
+- **Managed accounts are marked** with the user meta `bcc_login_account`.
+
 ## Default Content Access
 
 This setting controls the default visability of new pages and posts.

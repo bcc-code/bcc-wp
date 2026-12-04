@@ -20,10 +20,12 @@ define( 'BCC_LOGIN_URL', plugin_dir_url( __FILE__ ) );
 require_once( 'includes/class-bcc-login-token-utility.php' );
 require_once( 'includes/class-bcc-login-settings.php' );
 require_once( 'includes/class-bcc-login-session-vault.php' );
+require_once( 'includes/class-bcc-login-anonymizer.php' );
 require_once( 'includes/class-bcc-login-client.php' );
 require_once( 'includes/class-bcc-login-endpoints.php' );
 require_once( 'includes/class-bcc-login-visibility.php' );
 require_once( 'includes/class-bcc-login-users.php' );
+require_once( 'includes/class-bcc-login-accounts.php' );
 require_once( 'includes/class-bcc-login-widgets.php' );
 require_once( 'includes/class-bcc-login-feed.php' );
 require_once( 'includes/class-bcc-login-updater.php' );
@@ -57,6 +59,7 @@ class BCC_Login {
     private BCC_Notifications $_notifications;
     private BCC_Storage $_storage;
     private BCC_Login_Cleanup $_cleanup;
+    private BCC_Login_Accounts $_accounts;
     private BCC_Login_Site_Report $_site_report;
 
     /**
@@ -81,6 +84,7 @@ class BCC_Login {
         $this->_updater = new BCC_Login_Updater( $this->plugin, $this->plugin_slug, $this->plugin_version, $this->plugin_name );
         $this->_notifications = new BCC_Notifications( $this->_settings, $this->_coreapi );
         $this->_cleanup = new BCC_Login_Cleanup();
+        $this->_accounts = new BCC_Login_Accounts();
         $this->_site_report = new BCC_Login_Site_Report( $this->_settings, $this->plugin, $this->plugin_version );
 
         if (!empty($this->_settings->site_groups) || !empty($this->_settings->full_content_access_groups)) {
@@ -255,6 +259,7 @@ class BCC_Login {
      */
     static function deactivate_plugin() {
         BCC_Login_Cleanup::unschedule();
+        BCC_Login_Accounts::unschedule();
         flush_rewrite_rules();
     }
 

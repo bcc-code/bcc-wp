@@ -1067,6 +1067,18 @@ class BCC_Login_Settings_Provider {
                 );
             }
 
+            // Remove the group memberships that older versions cached per person in plain text (coreapi_user_groups_*).
+            $legacy_group_caches_deleted = BCC_Login_Cleanup::delete_legacy_group_caches();
+
+            if ( false === $legacy_group_caches_deleted ) {
+                add_settings_error(
+                    'subscribers_deleted',
+                    'legacy_group_caches_not_deleted',
+                    __( 'Not all group memberships cached by older versions of BCC Login could be deleted.', 'bcc-login' ),
+                    'error'
+                );
+            }
+
             // Remove expired transients, e.g. the sealed tokens of ended sessions. WP does this daily via WP-Cron,
             // but skips the database when an object cache is in use, so force it here.
             delete_expired_transients( true );
@@ -1128,6 +1140,10 @@ class BCC_Login_Settings_Provider {
                 $messages[] = __( 'Kept the tokens stored by older versions of BCC Login, as BCC Signon or OpenID Connect Generic is active and stores its tokens under the same names.', 'bcc-login' );
             } elseif ( false !== $legacy_tokens_deleted ) {
                 $messages[] = sprintf( __( 'Removed %d rows of tokens stored by older versions of BCC Login.', 'bcc-login' ), $legacy_tokens_deleted );
+            }
+
+            if ( false !== $legacy_group_caches_deleted ) {
+                $messages[] = sprintf( __( 'Removed %d rows of group memberships cached by older versions of BCC Login.', 'bcc-login' ), $legacy_group_caches_deleted );
             }
 
             // delete_expired_transients() only removes the network's (site transients) on the main site.

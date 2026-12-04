@@ -50,6 +50,10 @@ class BCC_Login_Visibility {
     /** @var string[]|null Per-request cache for the visitor's groups. */
     private $_request_user_groups = null;
 
+    /** @var string[] The groups 'get_current_user_groups()' loaded, and for which person UID. */
+    private $_current_user_groups = array();
+    private $_current_user_groups_for = null;
+
     function __construct( BCC_Login_Settings $settings, BCC_Login_Client $client, BCC_Coreapi_Client $groups ) {
         $this->_settings = $settings;
         $this->_client = $client;
@@ -1420,7 +1424,7 @@ class BCC_Login_Visibility {
     /**
      * Current user's groups, resolved once per request.
      *
-     * 'get_current_user_groups()' is transient-backed, but 'the_posts' fires
+     * 'get_current_user_groups()' is cached per person, but 'the_posts' fires
      * for every query on a page, so memoise it here as well.
      *
      * @return string[]
@@ -1589,6 +1593,16 @@ class BCC_Login_Visibility {
         return $visibility && $visibility > $level;
     }
 
+    /**
+     * The site groups the current visitor is in.
+     *
+     * Cached per person for a day, encrypted with a key derived from their person UID, so any of their sessions can
+     * read it but the database (or a copy of it) doesn't say who is in which group. Kept for the rest of the request
+     * as well, as the role shortcodes ask for it many times. A person-update event makes it load again (see
+     * endpoints/invalidate-person-cache.php).
+     *
+     * @return string[] Group UIDs.
+     */
     private function get_current_user_groups() {
         if (empty($this->_settings->site_groups)) {
             return array();
@@ -1598,8 +1612,20 @@ class BCC_Login_Visibility {
         if (!$person_uid) {
             return array();
         }
-        
-        return $this->_coreapi->get_groups_for_user($person_uid);
+
+        if ( $this->_current_user_groups_for !== $person_uid ) {
+            $coreapi = $this->_coreapi;
+            $this->_current_user_groups = (array) $this->_client->remember_for_person(
+                'groups|' . implode( ',', $this->_settings->site_groups ),
+                DAY_IN_SECONDS,
+                function () use ( $coreapi, $person_uid ) {
+                    return array_values( (array) $coreapi->get_groups_for_user( $person_uid ) );
+                }
+            );
+            $this->_current_user_groups_for = $person_uid;
+        }
+
+        return $this->_current_user_groups;
     }
 
     // Get only Central Key Roles

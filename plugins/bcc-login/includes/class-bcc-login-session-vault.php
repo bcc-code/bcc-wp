@@ -12,6 +12,13 @@
  * ends every WordPress session of that sid at once, without the browser. Each session belongs to the generation of
  * the marker it was stored with, so a marker that is created again (by a later login) doesn't bring them back.
  *
+ * Who each session is for is sealed the same way (see save_person()), which lets a later login of the same person
+ * in that browser keep the session.
+ *
+ * Data the plugin caches per person (e.g. their group memberships) is sealed with a key derived from their person
+ * UID instead, so all their sessions share it (see load_person_cache()). A person-update event marks it as
+ * outdated, by a keyed hash of the person's UID.
+ *
  * Everything is stored as site transients: like the WordPress login, a session is shared by all sites of a network.
  * The tokens are stored per OIDC client though, so a site of the network that logs in with another client (or scope)
  * gets tokens of its own, and never those of another client.
@@ -20,6 +27,9 @@ class BCC_Login_Session_Vault {
     const TOKENS_PREFIX = 'bcc_login_tokens_';
     const SID_PREFIX = 'bcc_login_sid_';
     const STATE_PREFIX = 'bcc_login_sid_by_state_';
+    const PERSON_CACHE_PREFIX = 'bcc_login_person_cache_';
+    const SESSION_PERSON_PREFIX = 'bcc_login_session_person_';
+    const PERSON_UPDATED_PREFIX = 'bcc_login_person_updated_';
     const FORMAT = 'v1.';
 
     /** The OIDC client (and scope) this site logs in with. */
@@ -33,14 +43,114 @@ class BCC_Login_Session_Vault {
     }
 
     /**
-     * Who a login is for, without saying who: the person's subject (sub) keyed with the site's salt, or '' if the
-     * ID token has none.
+     * Records who a WordPress session is for (the "person tag"), sealed like its tokens: a hash of the person's
+     * subject (the ID token's sub), keyed with the session's token. Not in WordPress's own list of the user's
+     * sessions, so storing it doesn't rewrite that list, and it can only be linked to a person with that browser's
+     * login cookie. Lasts as long as the session.
      *
+     * @param string $wp_token   The session's token.
+     * @param int    $user_id
      * @param string $sub
-     * @return string
+     * @param int    $expiration When the session expires.
+     * @return bool Whether it was stored. Without it, a later login just doesn't keep the session.
      */
-    function person( $sub ) {
-        return '' !== (string) $sub ? $this->name( 'person', $sub ) : '';
+    function save_person( $wp_token, $user_id, $sub, $expiration ) {
+        $tag = $this->person_tag( $sub, $wp_token );
+        $ttl = (int) $expiration - time();
+        if ( '' === $tag || $ttl <= 0 ) {
+            return false;
+        }
+
+        $storage_name = $this->session_person_name( $wp_token );
+        $sealed = $this->seal( $wp_token, $storage_name, $user_id, array( 'p' => $tag ) );
+
+        return null !== $sealed && set_site_transient( self::SESSION_PERSON_PREFIX . $storage_name, $sealed, $ttl );
+    }
+
+    /**
+     * Whether a WordPress session is for this person (see save_person()).
+     *
+     * @param string $wp_token
+     * @param int    $user_id
+     * @param string $sub
+     * @return bool
+     */
+    function is_person( $wp_token, $user_id, $sub ) {
+        $tag = $this->person_tag( $sub, $wp_token );
+        if ( '' === $tag ) {
+            return false;
+        }
+
+        $storage_name = $this->session_person_name( $wp_token );
+        $data = $this->open( $wp_token, $storage_name, $user_id, get_site_transient( self::SESSION_PERSON_PREFIX . $storage_name ) );
+
+        return is_array( $data ) && isset( $data['p'] ) && is_string( $data['p'] ) && hash_equals( $tag, $data['p'] );
+    }
+
+    /**
+     * Data cached for a person, e.g. their group memberships: for all their sessions, and on a network for every
+     * site that asks for the same $name. Encrypted with a key derived from their person UID (and the salt), and
+     * stored under a keyed hash of it, so neither whose it is nor what it holds can be read without that person's
+     * real UID. Null if there's none, it's older than $max_age, or the person was updated (see person_updated())
+     * since it was stored.
+     *
+     * @param string $person_uid
+     * @param string $name       What's cached, e.g. 'groups|<the site's groups>'.
+     * @param int    $max_age    In seconds.
+     * @return mixed|null
+     */
+    function load_person_cache( $person_uid, $name, $max_age ) {
+        $person_uid = strtolower( trim( (string) $person_uid ) );
+        if ( '' === $person_uid ) {
+            return null;
+        }
+
+        $storage_name = $this->person_cache_name( $person_uid, $name );
+        $data = $this->open( $person_uid, $storage_name, 0, get_site_transient( self::PERSON_CACHE_PREFIX . $storage_name ) );
+
+        if ( ! is_array( $data ) || ! array_key_exists( 'v', $data ) || ! isset( $data['t'] ) || (int) $data['t'] < time() - (int) $max_age ) {
+            return null;
+        }
+
+        $updated = get_site_transient( self::PERSON_UPDATED_PREFIX . $this->person_name( $person_uid ) );
+        if ( false !== $updated && (int) $updated >= (int) $data['t'] ) {
+            return null;
+        }
+
+        return $data['v'];
+    }
+
+    /**
+     * Caches data for a person (see load_person_cache()).
+     *
+     * @param string $person_uid
+     * @param string $name
+     * @param mixed  $value   Anything wp_json_encode() keeps as it is (arrays rather than objects).
+     * @param int    $max_age In seconds.
+     * @return bool Whether it was stored.
+     */
+    function save_person_cache( $person_uid, $name, $value, $max_age ) {
+        $person_uid = strtolower( trim( (string) $person_uid ) );
+        if ( '' === $person_uid || (int) $max_age <= 0 ) {
+            return false;
+        }
+
+        $storage_name = $this->person_cache_name( $person_uid, $name );
+        $sealed = $this->seal( $person_uid, $storage_name, 0, array( 'v' => $value, 't' => time() ) );
+
+        return null !== $sealed && set_site_transient( self::PERSON_CACHE_PREFIX . $storage_name, $sealed, (int) $max_age );
+    }
+
+    /**
+     * Marks what's cached for a person as outdated, e.g. after a person-update event.
+     *
+     * @param string $person_uid
+     * @param int    $max_age    The longest anything is cached for, in seconds: the mark is kept that long.
+     */
+    function person_updated( $person_uid, $max_age ) {
+        if ( '' !== trim( (string) $person_uid ) ) {
+            set_site_transient( self::PERSON_UPDATED_PREFIX . $this->person_name( $person_uid ), time(), (int) $max_age );
+        }
     }
 
     /**
@@ -208,6 +318,40 @@ class BCC_Login_Session_Vault {
     }
 
     /**
+     * The name data cached for a person is stored under (see load_person_cache()). Not per client: the data is the
+     * person's.
+     */
+    private function person_cache_name( $person_uid, $name ) {
+        return $this->name( 'person-cache', $name . '|' . $person_uid );
+    }
+
+    /**
+     * The name a session's person tag is stored under (see save_person()). Not per client: the session is shared.
+     */
+    private function session_person_name( $wp_token ) {
+        return $this->name( 'session-person', $wp_token );
+    }
+
+    /**
+     * The person tag: a hash of the person's subject, keyed with the session's token (and the salt), or '' if
+     * there's no subject or token.
+     */
+    private function person_tag( $sub, $wp_token ) {
+        if ( '' === (string) $sub || '' === (string) $wp_token ) {
+            return '';
+        }
+
+        return substr( hash_hmac( 'sha256', (string) $sub, $this->key( $wp_token, 'person' ) ), 0, 32 );
+    }
+
+    /**
+     * The name a person's update mark is stored under (see person_updated()).
+     */
+    private function person_name( $person_uid ) {
+        return $this->name( 'person-updated', strtolower( trim( (string) $person_uid ) ) );
+    }
+
+    /**
      * The name to store something under, keyed with the site's salt so it can't be worked out from the value.
      */
     private function name( $purpose, $value ) {
@@ -215,14 +359,17 @@ class BCC_Login_Session_Vault {
     }
 
     /**
-     * The key for a session's tokens. Needs both the session token, which only the browser has, and the salt.
+     * The key for what's sealed, per $name. Needs both the secret and the salt. The secret is the session token
+     * (only the browser has it) for what's sealed with a session, its tokens and person tag, and the person UID for
+     * what's cached per person.
      */
-    private function key( $wp_token, $name ) {
-        return hash_hkdf( 'sha256', $wp_token, 32, 'bcc-login tokens ' . $name, wp_salt( 'auth' ) );
+    private function key( $secret, $name ) {
+        return hash_hkdf( 'sha256', $secret, 32, 'bcc-login tokens ' . $name, wp_salt( 'auth' ) );
     }
 
     /**
-     * Ties the sealed tokens to where they're stored and to the user, so they can't be used for another.
+     * Ties the sealed data to where it's stored and to the user (0 for what's cached per person), so it can't be
+     * used for another.
      */
     private function additional_data( $name, $user_id ) {
         return 'bcc-login tokens ' . $name . ' ' . (int) $user_id;
@@ -231,9 +378,10 @@ class BCC_Login_Session_Vault {
     /**
      * Encrypts the data with XChaCha20-Poly1305, from PHP's sodium extension or WordPress's sodium_compat.
      *
+     * @param string $secret See key().
      * @return string|null
      */
-    private function seal( $wp_token, $name, $user_id, $data ) {
+    private function seal( $secret, $name, $user_id, $data ) {
         $json = wp_json_encode( $data );
         if ( false === $json ) {
             return null;
@@ -245,10 +393,10 @@ class BCC_Login_Session_Vault {
                 $json,
                 $this->additional_data( $name, $user_id ),
                 $nonce,
-                $this->key( $wp_token, $name )
+                $this->key( $secret, $name )
             );
         } catch ( Throwable $e ) {
-            error_log( 'BCC Login: Could not seal the tokens of a login: ' . $e->getMessage() );
+            error_log( 'BCC Login: Could not seal data: ' . $e->getMessage() );
             return null;
         }
 
@@ -258,9 +406,10 @@ class BCC_Login_Session_Vault {
     /**
      * Decrypts sealed data, or returns null if that fails.
      *
+     * @param string $secret See key().
      * @return array|null
      */
-    private function open( $wp_token, $name, $user_id, $sealed ) {
+    private function open( $secret, $name, $user_id, $sealed ) {
         if ( ! is_string( $sealed ) || 0 !== strpos( $sealed, self::FORMAT ) ) {
             return null;
         }
@@ -276,7 +425,7 @@ class BCC_Login_Session_Vault {
                 substr( $raw, 24 ),
                 $this->additional_data( $name, $user_id ),
                 substr( $raw, 0, 24 ),
-                $this->key( $wp_token, $name )
+                $this->key( $secret, $name )
             );
         } catch ( Throwable $e ) {
             return null;

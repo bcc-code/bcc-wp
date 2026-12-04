@@ -1,16 +1,6 @@
 # Getting user information
 
-By default, the BCC Login plugin does not create new users in wordpress when a user logs in using OpenID Connect.
-
-However, it is still possible to access the OIDC `identity token` and `access token` which can be used for personalizing the website, or making user specific calls to backend APIs. These tokens can be accessed by making an AJAX request to the following endpoints:
-
-* *OIDC Identity Token*: https://[your domain]/?bcc-login=id-token
-* *OAuth Access Token*: https://[your domain]/?bcc-login=access-token
-* *Claims of the identity token, as JSON*: https://[your domain]/?bcc-login=user-profile
-
-These endpoints are used by the BCC Widgets (such as topbar) to create a personalized experience. They only return the tokens to a browser that is logged in to WordPress, and return an empty response otherwise.
-
-To view the contents of these tokens a tool such as  [jwt.io](https://jwt.io) can be used.
+BCC Login doesn't create a WordPress user per person by default. To personalize a site, read the logged-in visitor's details from BCC Login instead.
 
 ## In PHP (themes and plugins)
 
@@ -18,14 +8,59 @@ To view the contents of these tokens a tool such as  [jwt.io](https://jwt.io) ca
 if ( function_exists( 'bcc_login' ) ) {
     $client = bcc_login()->get_client();
 
-    $claims       = $client->get_current_id_token_claims(); // e.g. $claims['given_name'], or an empty array
-    $id_token     = $client->get_current_id_token();        // '' if the visitor has no session
-    $access_token = $client->get_current_access_token();    // '' if the visitor has no session
+    $claims = $client->get_current_id_token_claims(); // e.g. $claims['given_name']
 }
 ```
 
-## How the tokens are stored
+| You need | Call | Shortcode |
+|---|---|---|
+| Name, email and other claims | `get_current_id_token_claims()` | |
+| ID token / access token | `get_current_id_token()` / `get_current_access_token()` | |
+| Something to store per person | `get_current_user_anonymized_person_uid()` | `[bcc_anonymized_person_uid]` |
+| The real person UID | `get_current_user_person_uid()` | `[bcc_person_uid]` |
 
-The tokens are only stored encrypted, with a key that comes from the visitor's WordPress login cookie. The database (and its backups) therefore never holds a token that can be read, and the tokens of a session can't be read anymore once its login cookie is gone.
+- **Logged out, or no valid session:** they return `''`, an empty array, or `false` for the real person UID.
+- **Where they work:** in any request from the visitor's browser, including `admin-ajax.php` and the REST API (with its nonce). They don't work in WP-Cron or WP-CLI.
 
-Earlier versions stored the tokens in plain text, as the transients `oidc_access_token_<id>` and `oidc_id_token_<id>` named after the `oidc_token_id` cookie. Reading them that way, e.g. `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works on pages the theme renders, for a visitor who is logged in, but is deprecated and will be removed: use the functions above instead.
+## From JavaScript
+
+Fetch these from the same site, as the BCC widgets do:
+
+| URL | Returns |
+|---|---|
+| `/?bcc-login=id-token` | The ID token |
+| `/?bcc-login=access-token` | The access token |
+| `/?bcc-login=user-profile` | The ID token's claims, as JSON |
+
+When the visitor isn't logged in, they return an empty response (`{}` for `user-profile`).
+
+## Storing something per person
+
+To remember something per person, such as bookmarks, articles read or a cache key, store the **anonymized person UID**, never the real person UID or email:
+
+```php
+$person = bcc_login()->get_client()->get_current_user_anonymized_person_uid();
+
+if ( $person !== '' ) {
+    $bookmarked_by = get_post_meta( $post_id, 'bookmarked_by', true ) ?: array();
+
+    if ( ! in_array( $person, $bookmarked_by, true ) ) {
+        $bookmarked_by[] = $person;
+        update_post_meta( $post_id, 'bookmarked_by', $bookmarked_by );
+    }
+}
+```
+
+- **What it is:** 32 hex characters, the same for a person on every visit and every site of the installation.
+- **It can't be traced back** to the person without the installation's key.
+- **Converting what you stored before:** real person UIDs stored earlier can be converted with `bcc_login()->get_client()->anonymize_person_uid( $person_uid )`.
+
+> **Never delete the key.** It's the option `bcc_login_anonymization_key` (a network option on a multisite). If it changes, nothing stored under anonymized UIDs matches its person anymore. It's kept when BCC Login is uninstalled, and must stay with the database when it's moved, copied or restored.
+
+## How BCC Login stores personal data
+
+- **Tokens:** encrypted with a key from the visitor's login cookie. They can't be read without that browser.
+- **Group memberships:** cached for a day per person, encrypted with a key derived from the person's UID.
+- **Accounts:** the accounts "Create missing users" makes hold no name or email. See [Accounts BCC Login creates](configuration.md#accounts-bcc-login-creates).
+
+The old way of reading tokens, `get_transient( 'oidc_id_token_' . $_COOKIE['oidc_token_id'] )`, still works on theme pages for now. It's deprecated: use the functions above.
