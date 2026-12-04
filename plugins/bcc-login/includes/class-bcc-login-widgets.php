@@ -5,6 +5,12 @@ class BCC_Login_Widgets {
     private BCC_Login_Settings $settings;
     private BCC_Login_Client $client;
 
+    // The languages the widgets have texts for, by the first part of a code ("nb" and "nn" are Norwegian)
+    private const WIDGET_LANGUAGES = array( 'no', 'nb', 'nn', 'en', 'de', 'fr', 'nl', 'fi', 'es' );
+
+    // Set when [bcc-topbar-v2] has put the new topbar on the page, for the widgets that need a topbar's search
+    private bool $topbar_v2_on_page = false;
+
     function __construct( BCC_Login_Settings $settings, BCC_Login_Client $client ) {
         $this->settings = $settings;
         $this->client = $client;
@@ -141,10 +147,10 @@ class BCC_Login_Widgets {
         add_shortcode( 'bcc-hidden-treasures-highlights', function ($attributes) {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
-            // The site provides get_culture(). Without it or a language here, the widget shows Norwegian.
+            // Without a language here or one of the page's that the widgets have texts for, the widget shows Norwegian.
             $language = $attributes['language'] ?? '';
-            if ( $language === '' && function_exists('get_culture') ) {
-                $language = get_culture();
+            if ( $language === '' ) {
+                $language = $this->get_page_language();
             }
 
             $html =  '<div id="bcc-hidden-treasures-highlights"></div>';
@@ -163,20 +169,21 @@ class BCC_Login_Widgets {
         } );
 
         // "Hva lurer du på?": a greeting and a field for a question, which the topbar's search answers on its AI tab.
-        // Optionally with language="en" and examples="A first question?|A second question?". Only where the topbar
-        // shows: the widget hands the question to it, and has nothing for a visitor who isn't signed in.
+        // Optionally with language="en" and examples="A first question?|A second question?". Only where a topbar
+        // shows its search to a signed-in member, the first or [bcc-topbar-v2] earlier on the page: the widget hands
+        // the question to it, and has nothing for a visitor who isn't signed in.
         add_shortcode( 'bcc-ask-ai', function ($attributes) {
-            if ( ! $this->should_show_topbar() ) {
+            if ( ! $this->member_has_topbar_search() ) {
                 return '';
             }
 
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
-            // The site provides get_culture(). Without it or a language here, the widget uses the language of the
-            // member's BCC profile, as the topbar does.
+            // Without a language here or one of the page's that the widgets have texts for, the widget uses the
+            // language of the member's BCC profile, as the topbar does.
             $language = $attributes['language'] ?? '';
-            if ( $language === '' && function_exists('get_culture') ) {
-                $language = get_culture();
+            if ( $language === '' ) {
+                $language = $this->get_page_language();
             }
 
             $html =  '<div id="bcc-ask-ai"></div>';
@@ -192,6 +199,295 @@ class BCC_Login_Widgets {
 
             return $html . PHP_EOL;
         } );
+
+        // The new topbar: a bar with the site's own menu and the page's languages, around the tools, the search and
+        // the profile menu of the first topbar. [bcc-topbar-v2 menu="primary"] takes a menu location of the theme, or
+        // a menu's name, slug or id, or several of them separated by commas (menu="venstre-meny,hoyre-meny"), which
+        // the bar shows one after the other; without one, the first location that has a menu. A theme puts it in its
+        // header template: echo do_shortcode('[bcc-topbar-v2 menu="primary"]'). Optionally with:
+        // - drawer-menu="venstre-meny,hoyre-meny": menus taken the same way, for a drawer behind a menu button at every
+        //   width, where menu holds a few shortcuts for the bar. On a phone the drawer takes the menu's place.
+        // - language="en", for the bar's own texts.
+        // - hide-sign-in="true", for a site with a sign-in link of its own: no sign-in button for a visitor.
+        // - hide-site-search="true": no search for a visitor, who otherwise gets the site's own search (/?s=).
+        //
+        // The same embed serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token,
+        // and the bar then shows the menu, the languages, the site's search and a sign-in button. The script puts the
+        // bar first in <body>, and on a page that also has the first topbar the widget lets this one take its place.
+        add_shortcode( 'bcc-topbar-v2', function ($attributes) {
+            if ( wp_is_json_request() || is_customize_preview() ) {
+                return '';
+            }
+
+            $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
+
+            // The visitor has no profile language, so the site's own language is the last resort here
+            $language = trim($attributes['language'] ?? '');
+            if ( $language === '' ) {
+                $language = $this->get_page_language( true );
+            }
+
+            // A filter may drop or reorder entries: the widget takes lists, never keyed objects
+            $menu = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_menu', $this->get_topbar_menu( (string) ( $attributes['menu'] ?? '' ) ), $attributes ) );
+            $languages = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_languages', $this->get_topbar_languages(), $attributes ) );
+            // Only when asked for: without a drawer menu the bar has no drawer
+            $drawer_menus = trim( (string) ( $attributes['drawer-menu'] ?? '' ) );
+            $drawer = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_drawer_menu', $drawer_menus === '' ? array() : $this->get_topbar_menu( $drawer_menus ), $attributes ) );
+
+            $hide_sign_in = filter_var( $attributes['hide-sign-in'] ?? false, FILTER_VALIDATE_BOOLEAN );
+            $hide_site_search = filter_var( $attributes['hide-site-search'] ?? false, FILTER_VALIDATE_BOOLEAN );
+
+            // Where the visitor comes back to after signing in: the page they are on, query string and all
+            $login_url = wp_login_url( $this->get_current_page_url() );
+
+            // JSON without quotes, ampersands or angle brackets in its strings: esc_attr() leaves entity-like text
+            // alone, which the browser would otherwise decode into the JSON and break it
+            $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+            $html =  '<script id="script-bcc-topbar-v2" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+            // The analytics settings, as on the first topbar
+            $html .= 'data-click-analytics="' . ($this->settings->track_clicks ? 'true' : 'false') . '" ';
+            $html .= 'data-page-interaction-analytics="' . ($this->settings->track_page_interaction ? 'true' : 'false') . '" ';
+            $html .= 'data-page-load-analytics="' . ($this->settings->track_page_load ? 'true' : 'false') . '" ';
+            $html .= 'data-language="' . esc_attr($language) . '" ';
+            $html .= 'data-menu="' . esc_attr(wp_json_encode($menu, $json_flags)) . '" ';
+            $html .= 'data-languages="' . esc_attr(wp_json_encode($languages, $json_flags)) . '" ';
+            if ( $drawer ) {
+                $html .= 'data-drawer-menu="' . esc_attr(wp_json_encode($drawer, $json_flags)) . '" ';
+            }
+            if ( ! $hide_sign_in ) {
+                $html .= 'data-login-url="' . esc_url($login_url) . '" ';
+            }
+            if ( ! $hide_site_search ) {
+                $html .= 'data-site-search-url="' . esc_url($this->get_site_search_url()) . '" ';
+            }
+            // This widget has no /widgets/...Js URL.
+            $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/topbar-v2.js') . '" defer></script>';
+
+            $this->topbar_v2_on_page = true;
+            return $html . PHP_EOL;
+        } );
+    }
+
+    /**
+     * Whether the page has a topbar that shows its search to the signed-in member: the first one, or the new one from
+     * [bcc-topbar-v2] earlier on the page (in the header, where it belongs). The first topbar's body class and styles
+     * stay with its own setting: they are for its markup.
+     */
+    private function member_has_topbar_search() {
+        return $this->should_show_topbar() || ( $this->topbar_v2_on_page && wp_get_current_user()->exists() );
+    }
+
+    /**
+     * The address of the page being shown, with its query string as the browser sent it (still percent-encoded, so a
+     * search for "tro og håp" comes back as one), on the site's own host.
+     */
+    private function get_current_page_url() {
+        $home = wp_parse_url( home_url() );
+        $origin = ( $home['scheme'] ?? ( is_ssl() ? 'https' : 'http' ) ) . '://' . ( $home['host'] ?? '' ) . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
+        $request_uri = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '/';
+        return $origin . '/' . ltrim( $request_uri, '/' );
+    }
+
+    /**
+     * The site's own search page, in the page's language (WPML and Polylang give home_url() the language's address),
+     * with the search parameter last and empty: the widget adds the encoded words to the end. Not add_query_arg(),
+     * which writes an empty parameter without its "=".
+     */
+    private function get_site_search_url() {
+        $home = home_url( '/' );
+        return $home . ( false === strpos( $home, '?' ) ? '?' : '&' ) . 's=';
+    }
+
+    /** A list as the widget takes it: an array with keys 0, 1, 2…, its entries' children too. */
+    private function as_topbar_list( $list ) {
+        if ( ! is_array( $list ) ) {
+            return array();
+        }
+        $list = array_values( array_filter( $list, 'is_array' ) );
+        foreach ( $list as $index => $entry ) {
+            if ( isset( $entry['children'] ) ) {
+                $list[ $index ]['children'] = $this->as_topbar_list( $entry['children'] );
+            }
+        }
+        return $list;
+    }
+
+    /**
+     * The language of the page, for a widget's own texts: the site's get_culture(), or else WPML's or Polylang's
+     * current language, or else, with $with_locale, the site's locale ("nb" for nb_NO). Empty when that is a language
+     * the widgets have no texts for: each widget then falls back as it does without one (most to the language of the
+     * member's BCC profile), not to English.
+     */
+    private function get_page_language( $with_locale = false ) {
+        $language = function_exists('get_culture') ? (string) get_culture() : '';
+        if ( $language === '' ) {
+            $language = (string) apply_filters( 'wpml_current_language', null );
+        }
+        if ( $language === '' && function_exists('pll_current_language') ) {
+            $language = (string) pll_current_language();
+        }
+        if ( $language === '' && $with_locale ) {
+            $language = (string) get_locale();
+        }
+
+        $key = strtolower( preg_split( '/[-_]/', $language )[0] );
+        return in_array( $key, self::WIDGET_LANGUAGES, true ) ? $language : '';
+    }
+
+    /**
+     * WordPress menus as the new topbar takes them: a list of items with a label, a url and their children, and
+     * "current" on the page the visitor is on and on the items above it, as the theme's own menu marks them.
+     *
+     * Read with wp_get_nav_menu_items(), so the items a visitor may not see are left out as in the theme's own menu
+     * (BCC_Login_Visibility::filter_menu_items()), and so are the language switchers WPML and Polylang add to a menu:
+     * the bar has its own.
+     *
+     * @param string $menus A menu location of the theme, or a menu's name, slug or id, or several separated by commas,
+     *                      whose items the bar shows one after the other. Empty for the first location with a menu.
+     */
+    private function get_topbar_menu( $menus ) {
+        $locations = array_filter( (array) get_nav_menu_locations() );
+
+        $names = array_values( array_filter( array_map( 'trim', explode( ',', $menus ) ), 'strlen' ) );
+        if ( ! $names && $locations ) {
+            $names = array( (string) array_key_first( $locations ) );
+        }
+
+        $menu = array();
+        foreach ( $names as $name ) {
+            $menu = array_merge( $menu, $this->get_one_topbar_menu( $name, $locations ) );
+        }
+        return $menu;
+    }
+
+    private function get_one_topbar_menu( $name, $locations ) {
+        if ( isset( $locations[ $name ] ) ) {
+            $menu_id = (int) $locations[ $name ];
+        } else {
+            $menu_object = wp_get_nav_menu_object( $name );
+            $menu_id = $menu_object ? (int) $menu_object->term_id : 0;
+        }
+        if ( ! $menu_id ) {
+            return array();
+        }
+
+        // The menu of the page's language. WPML hands a location's menu over translated only in admin, and a menu
+        // named here is one language's.
+        $menu_id = (int) apply_filters( 'wpml_object_id', $menu_id, 'nav_menu', true );
+
+        $items = wp_get_nav_menu_items( $menu_id );
+        if ( ! $items ) {
+            return array();
+        }
+        $items = array_values( array_filter( $items, array( $this, 'is_menu_link' ) ) );
+
+        // Marks the page the visitor is on and the items above it, as wp_nav_menu() does for the theme's menu
+        if ( function_exists( '_wp_menu_item_classes_by_context' ) ) {
+            _wp_menu_item_classes_by_context( $items );
+        }
+
+        // By the parent's id as a string: the items WPML and Polylang add have ids such as "wpml-ls-2-en", which as a
+        // number would be 0, the menu's top
+        $items_by_parent = array();
+        foreach ( $items as $item ) {
+            $items_by_parent[ (string) $item->menu_item_parent ][] = $item;
+        }
+
+        return $this->build_topbar_menu( $items_by_parent, '0', 1 );
+    }
+
+    /** False for a language switcher that WPML or Polylang put in the menu */
+    private function is_menu_link( $item ) {
+        if ( 'wpml_ls_menu_item' === ( $item->type ?? '' ) || 'wpml_ls_menu_item' === ( $item->object ?? '' ) ) {
+            return false;
+        }
+        if ( '#pll_switcher' === ( $item->url ?? '' ) || in_array( 'lang-item', (array) ( $item->classes ?? array() ), true ) ) {
+            return false;
+        }
+        return true;
+    }
+
+    private function build_topbar_menu( $items_by_parent, $parent_id, $depth ) {
+        $menu = array();
+
+        foreach ( $items_by_parent[ $parent_id ] ?? array() as $item ) {
+            // The widget shows the label as text, so it gets text: no markup, and no HTML entities
+            $title = apply_filters( 'the_title', $item->title, $item->ID );
+            $entry = array(
+                'label' => html_entity_decode( wp_strip_all_tags( $title ), ENT_QUOTES, 'UTF-8' ),
+                'url'   => (string) $item->url,
+            );
+            if ( '_blank' === $item->target ) {
+                $entry['target'] = '_blank';
+            }
+            if ( $this->is_current_menu_item( $item ) ) {
+                $entry['current'] = true;
+            }
+            // The bar shows three levels: its items, their submenu, and the groups in a submenu
+            if ( $depth < 3 ) {
+                $children = $this->build_topbar_menu( $items_by_parent, (string) $item->ID, $depth + 1 );
+                if ( $children ) {
+                    $entry['children'] = $children;
+                }
+            }
+            $menu[] = $entry;
+        }
+
+        return $menu;
+    }
+
+    /**
+     * Whether the theme's menu highlights the item: the page the visitor is on, or one above it. Some of those are
+     * marked by a class only: a page above one that isn't in the menu itself (current-page-ancestor), or the posts
+     * page while a post is shown (current_page_parent).
+     */
+    private function is_current_menu_item( $item ) {
+        if ( ! empty( $item->current ) || ! empty( $item->current_item_ancestor ) || ! empty( $item->current_item_parent ) ) {
+            return true;
+        }
+        foreach ( (array) ( $item->classes ?? array() ) as $class ) {
+            if ( is_string( $class ) && preg_match( '/^current[-_]/', $class ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The languages the page exists in, each with the page's address in that language, from WPML or Polylang. A
+     * language the page isn't translated to goes to that language's front page. Empty without either plugin, and the
+     * bar then has no language switcher.
+     */
+    private function get_topbar_languages() {
+        $languages = array();
+
+        if ( defined('ICL_SITEPRESS_VERSION') ) {
+            $active = apply_filters( 'wpml_active_languages', null, array( 'skip_missing' => 0 ) );
+            foreach ( is_array($active) ? $active : array() as $code => $language ) {
+                $languages[] = array(
+                    'code'    => (string) ( $language['language_code'] ?? $code ),
+                    'name'    => (string) ( $language['native_name'] ?? $code ),
+                    'url'     => (string) ( $language['url'] ?? '' ),
+                    'current' => ! empty( $language['active'] ),
+                    // Used for a language the widget has no flag of its own for
+                    'flag'    => (string) ( $language['country_flag_url'] ?? '' ),
+                );
+            }
+        } else if ( function_exists('pll_the_languages') ) {
+            $active = pll_the_languages( array( 'raw' => 1 ) );
+            foreach ( is_array($active) ? $active : array() as $language ) {
+                $languages[] = array(
+                    'code'    => (string) ( $language['slug'] ?? '' ),
+                    'name'    => (string) ( $language['name'] ?? '' ),
+                    'url'     => (string) ( $language['url'] ?? '' ),
+                    'current' => ! empty( $language['current_lang'] ),
+                    'flag'    => (string) ( $language['flag'] ?? '' ),
+                );
+            }
+        }
+
+        return $languages;
     }
 
     function add_fields_for_topbar_search() {
