@@ -26,7 +26,10 @@ class BCC_Login_Widgets {
         $script_handle = 'bcc-login-widgets';
         $script_url = BCC_LOGIN_URL . 'src/custom-widgets.js';
 
-        wp_enqueue_style( $script_handle, $this->settings->widgets_base_url.'/styles/widgets.css' );
+        // A handle without a file, for the first topbar's inline styles below: the widgets' own stylesheet
+        // (/styles/widgets.css) is long gone from the widgets servers, and was a 404 on every page.
+        wp_register_style( $script_handle, false );
+        wp_enqueue_style( $script_handle );
 
         if ( $this->should_show_topbar() ) {
             wp_add_inline_style( $script_handle, '@media screen and (max-width: 600px){.admin-bar .portal-top-bar{position:absolute;}}@media screen and (min-width: 850px){body{margin-top:48px!important;}.portal-top-bar-spacer{display:none;}.admin-bar .portal-top-bar{top:46px;}}' );
@@ -38,6 +41,12 @@ class BCC_Login_Widgets {
     }
 
     function render_topbar_and_analytics() {
+        // The BCC topbar v2, which the site chose in the settings: for every visitor, with the analytics in it
+        if ( $this->should_show_topbar_v2() ) {
+            echo $this->render_topbar_v2( $this->topbar_v2_settings() );
+            return;
+        }
+
         if ( $this->should_show_topbar() ) {
             echo '<script id="script-bcc-topbar" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" src="'.$this->settings->widgets_base_url.'/widgets/TopbarJs" defer></script>' . PHP_EOL;
         } else if ( $this->should_load_analytics() ) {
@@ -49,15 +58,39 @@ class BCC_Login_Widgets {
         if ( $this->should_show_topbar() ) {
             $body_class[] = 'bcc-widget-topbar';
         }
+        // A theme can make room for the v2's own height (64px, 56px on a phone), or use --bcc-topbar-height
+        if ( $this->should_show_topbar_v2() || $this->topbar_v2_on_page ) {
+            $body_class[] = 'bcc-widget-topbar-v2';
+        }
         return $body_class;
     }
 
+    /** Whether the page gets the (first) BCC topbar: chosen in the settings, and only for signed-in users */
     function should_show_topbar() {
         return (
-            $this->settings->topbar &&
+            1 === (int) $this->settings->topbar &&
             wp_get_current_user()->exists() &&
             ! wp_is_json_request() &&
             ! is_customize_preview()
+        );
+    }
+
+    /** Whether the plugin adds the BCC topbar v2 to the page: chosen in the settings, for every visitor */
+    function should_show_topbar_v2() {
+        return (
+            2 === (int) $this->settings->topbar &&
+            ! wp_is_json_request() &&
+            ! is_customize_preview()
+        );
+    }
+
+    /** The settings page's choices for the BCC topbar v2, as the shortcode's attributes */
+    private function topbar_v2_settings() {
+        return array(
+            'menu'             => (string) $this->settings->topbar_v2_menu,
+            'drawer-menu'      => (string) $this->settings->topbar_v2_drawer_menu,
+            'hide-sign-in'     => (bool) $this->settings->topbar_v2_hide_sign_in,
+            'hide-site-search' => (bool) $this->settings->topbar_v2_hide_site_search,
         );
     }
 
@@ -170,8 +203,9 @@ class BCC_Login_Widgets {
 
         // "Hva lurer du på?": a greeting and a field for a question, which the topbar's search answers on its AI tab.
         // Optionally with language="en" and examples="A first question?|A second question?". Only where a topbar
-        // shows its search to a signed-in member, the first or [bcc-topbar-v2] earlier on the page: the widget hands
-        // the question to it, and has nothing for a visitor who isn't signed in.
+        // shows its search to a signed-in member (member_has_topbar_search()): the first, the BCC topbar v2 chosen in
+        // the settings, or [bcc-topbar-v2] earlier on the page. The widget hands the question to it, and has nothing
+        // for a visitor who isn't signed in.
         add_shortcode( 'bcc-ask-ai', function ($attributes) {
             if ( ! $this->member_has_topbar_search() ) {
                 return '';
@@ -201,9 +235,11 @@ class BCC_Login_Widgets {
         } );
 
         // The new topbar: a bar with the site's own menu and the page's languages, around the tools, the search and
-        // the profile menu of the first topbar. [bcc-topbar-v2 menu="primary"] takes a menu location of the theme, or
+        // the profile menu of the first topbar. A site chooses it in the plugin's settings (Topbar: BCC topbar v2),
+        // which adds it to every page with the settings' menus; this shortcode then adds nothing. Without that choice,
+        // a theme can add it itself: [bcc-topbar-v2 menu="primary"] takes a menu location of the theme, or
         // a menu's name, slug or id, or several of them separated by commas (menu="venstre-meny,hoyre-meny"), which
-        // the bar shows one after the other; without one, the first location that has a menu. A theme puts it in its
+        // the bar shows one after the other; without one, the site's main menu (find_main_menu()). A theme puts it in its
         // header template: echo do_shortcode('[bcc-topbar-v2 menu="primary"]'). Optionally with:
         // - drawer-menu="venstre-meny,hoyre-meny": menus taken the same way, for a drawer behind a menu button at every
         //   width, where menu holds a few shortcuts for the bar. On a phone the drawer takes the menu's place.
@@ -215,67 +251,79 @@ class BCC_Login_Widgets {
         // and the bar then shows the menu, the languages, the site's search and a sign-in button. The script puts the
         // bar first in <body>, and on a page that also has the first topbar the widget lets this one take its place.
         add_shortcode( 'bcc-topbar-v2', function ($attributes) {
-            if ( wp_is_json_request() || is_customize_preview() ) {
+            // With the BCC topbar v2 chosen in the settings, the plugin adds the bar itself, from the settings
+            if ( wp_is_json_request() || is_customize_preview() || 2 === (int) $this->settings->topbar ) {
                 return '';
             }
-
-            $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
-
-            // The visitor has no profile language, so the site's own language is the last resort here
-            $language = trim($attributes['language'] ?? '');
-            if ( $language === '' ) {
-                $language = $this->get_page_language( true );
-            }
-
-            // A filter may drop or reorder entries: the widget takes lists, never keyed objects
-            $menu = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_menu', $this->get_topbar_menu( (string) ( $attributes['menu'] ?? '' ) ), $attributes ) );
-            $languages = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_languages', $this->get_topbar_languages(), $attributes ) );
-            // Only when asked for: without a drawer menu the bar has no drawer
-            $drawer_menus = trim( (string) ( $attributes['drawer-menu'] ?? '' ) );
-            $drawer = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_drawer_menu', $drawer_menus === '' ? array() : $this->get_topbar_menu( $drawer_menus ), $attributes ) );
-
-            $hide_sign_in = filter_var( $attributes['hide-sign-in'] ?? false, FILTER_VALIDATE_BOOLEAN );
-            $hide_site_search = filter_var( $attributes['hide-site-search'] ?? false, FILTER_VALIDATE_BOOLEAN );
-
-            // Where the visitor comes back to after signing in: the page they are on, query string and all
-            $login_url = wp_login_url( $this->get_current_page_url() );
-
-            // JSON without quotes, ampersands or angle brackets in its strings: esc_attr() leaves entity-like text
-            // alone, which the browser would otherwise decode into the JSON and break it
-            $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
-
-            $html =  '<script id="script-bcc-topbar-v2" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
-            // The analytics settings, as on the first topbar
-            $html .= 'data-click-analytics="' . ($this->settings->track_clicks ? 'true' : 'false') . '" ';
-            $html .= 'data-page-interaction-analytics="' . ($this->settings->track_page_interaction ? 'true' : 'false') . '" ';
-            $html .= 'data-page-load-analytics="' . ($this->settings->track_page_load ? 'true' : 'false') . '" ';
-            $html .= 'data-language="' . esc_attr($language) . '" ';
-            $html .= 'data-menu="' . esc_attr(wp_json_encode($menu, $json_flags)) . '" ';
-            $html .= 'data-languages="' . esc_attr(wp_json_encode($languages, $json_flags)) . '" ';
-            if ( $drawer ) {
-                $html .= 'data-drawer-menu="' . esc_attr(wp_json_encode($drawer, $json_flags)) . '" ';
-            }
-            if ( ! $hide_sign_in ) {
-                $html .= 'data-login-url="' . esc_url($login_url) . '" ';
-            }
-            if ( ! $hide_site_search ) {
-                $html .= 'data-site-search-url="' . esc_url($this->get_site_search_url()) . '" ';
-            }
-            // This widget has no /widgets/...Js URL.
-            $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/topbar-v2.js') . '" defer></script>';
-
-            $this->topbar_v2_on_page = true;
-            return $html . PHP_EOL;
+            return $this->render_topbar_v2( (array) $attributes );
         } );
     }
 
     /**
-     * Whether the page has a topbar that shows its search to the signed-in member: the first one, or the new one from
-     * [bcc-topbar-v2] earlier on the page (in the header, where it belongs). The first topbar's body class and styles
-     * stay with its own setting: they are for its markup.
+     * The BCC topbar v2's script, from the shortcode's attributes or the settings page's choices: menu, drawer-menu,
+     * language, hide-sign-in and hide-site-search. With the setting chosen the shortcode prints nothing, so the two never
+     * both print; a theme that renders its header twice (into a buffer first, say) gets the bar each time, and the
+     * widget's script adds one bar to the page.
+     */
+    private function render_topbar_v2( $attributes ) {
+        $attributes = array_change_key_case( $attributes, CASE_LOWER );
+
+        // The visitor has no profile language, so the site's own language is the last resort here
+        $language = trim($attributes['language'] ?? '');
+        if ( $language === '' ) {
+            $language = $this->get_page_language( true );
+        }
+
+        // A filter may drop or reorder entries: the widget takes lists, never keyed objects
+        $menu = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_menu', $this->get_topbar_menu( (string) ( $attributes['menu'] ?? '' ) ), $attributes ) );
+        $languages = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_languages', $this->get_topbar_languages(), $attributes ) );
+        // Only when asked for: without a drawer menu the bar has no drawer
+        $drawer_menus = trim( (string) ( $attributes['drawer-menu'] ?? '' ) );
+        $drawer = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_drawer_menu', $drawer_menus === '' ? array() : $this->get_topbar_menu( $drawer_menus ), $attributes ) );
+
+        $hide_sign_in = filter_var( $attributes['hide-sign-in'] ?? false, FILTER_VALIDATE_BOOLEAN );
+        $hide_site_search = filter_var( $attributes['hide-site-search'] ?? false, FILTER_VALIDATE_BOOLEAN );
+
+        // Where the visitor comes back to after signing in: the page they are on, query string and all
+        $login_url = wp_login_url( $this->get_current_page_url() );
+
+        // JSON without quotes, ampersands or angle brackets in its strings: esc_attr() leaves entity-like text
+        // alone, which the browser would otherwise decode into the JSON and break it
+        $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+        $html =  '<script id="script-bcc-topbar-v2" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+        // The analytics settings, as on the first topbar
+        $html .= 'data-click-analytics="' . ($this->settings->track_clicks ? 'true' : 'false') . '" ';
+        $html .= 'data-page-interaction-analytics="' . ($this->settings->track_page_interaction ? 'true' : 'false') . '" ';
+        $html .= 'data-page-load-analytics="' . ($this->settings->track_page_load ? 'true' : 'false') . '" ';
+        $html .= 'data-language="' . esc_attr($language) . '" ';
+        $html .= 'data-menu="' . esc_attr(wp_json_encode($menu, $json_flags)) . '" ';
+        $html .= 'data-languages="' . esc_attr(wp_json_encode($languages, $json_flags)) . '" ';
+        if ( $drawer ) {
+            $html .= 'data-drawer-menu="' . esc_attr(wp_json_encode($drawer, $json_flags)) . '" ';
+        }
+        if ( ! $hide_sign_in ) {
+            $html .= 'data-login-url="' . esc_url($login_url) . '" ';
+        }
+        if ( ! $hide_site_search ) {
+            $html .= 'data-site-search-url="' . esc_url($this->get_site_search_url()) . '" ';
+        }
+        // This widget has no /widgets/...Js URL.
+        $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/topbar-v2.js') . '" defer></script>';
+
+
+        $this->topbar_v2_on_page = true;
+        return $html . PHP_EOL;
+    }
+
+    /**
+     * Whether the page has a topbar that shows its search to the signed-in member: the first one, the BCC topbar v2
+     * chosen in the settings, or the v2 from [bcc-topbar-v2] earlier on the page (in the header, where it belongs).
+     * The settings are asked, not only what was printed: a block theme renders the page's content before wp_head.
      */
     private function member_has_topbar_search() {
-        return $this->should_show_topbar() || ( $this->topbar_v2_on_page && wp_get_current_user()->exists() );
+        return $this->should_show_topbar()
+            || ( ( $this->should_show_topbar_v2() || $this->topbar_v2_on_page ) && wp_get_current_user()->exists() );
     }
 
     /**
@@ -344,14 +392,15 @@ class BCC_Login_Widgets {
      * the bar has its own.
      *
      * @param string $menus A menu location of the theme, or a menu's name, slug or id, or several separated by commas,
-     *                      whose items the bar shows one after the other. Empty for the first location with a menu.
+     *                      whose items the bar shows one after the other. Empty for the site's main menu.
      */
     private function get_topbar_menu( $menus ) {
         $locations = array_filter( (array) get_nav_menu_locations() );
 
         $names = array_values( array_filter( array_map( 'trim', explode( ',', $menus ) ), 'strlen' ) );
-        if ( ! $names && $locations ) {
-            $names = array( (string) array_key_first( $locations ) );
+        if ( ! $names ) {
+            $main = self::find_main_menu();
+            $names = $main ? array( (string) $main ) : array();
         }
 
         $menu = array();
@@ -361,9 +410,41 @@ class BCC_Login_Widgets {
         return $menu;
     }
 
+    /**
+     * The site's main menu, for a bar told no menu: a theme location named like a main menu ("primary", "main",
+     * "header", "menu-1" …), or else a menu named or slugged like one ("main-menu", "main", "hovedmeny", "primary"),
+     * or else the first theme location with a menu, or else the site's only menu. Its term id, or 0 when nothing fits.
+     * The settings page chooses it in the topbar v2's menu field until another is saved.
+     */
+    public static function find_main_menu() {
+        $locations = array_filter( (array) get_nav_menu_locations() );
+        foreach ( array( 'primary', 'main', 'main-menu', 'main_menu', 'primary-menu', 'primary_menu', 'header', 'header-menu', 'header_menu', 'menu-1' ) as $location ) {
+            if ( ! empty( $locations[ $location ] ) ) {
+                return (int) $locations[ $location ];
+            }
+        }
+
+        $menus = (array) wp_get_nav_menus();
+        foreach ( array( 'main-menu', 'main', 'main menu', 'hovedmeny', 'primary', 'primary menu' ) as $name ) {
+            foreach ( $menus as $menu ) {
+                if ( strtolower( $menu->slug ) === $name || strtolower( $menu->name ) === $name ) {
+                    return (int) $menu->term_id;
+                }
+            }
+        }
+
+        if ( $locations ) {
+            return (int) reset( $locations );
+        }
+        return count( $menus ) === 1 ? (int) reset( $menus )->term_id : 0;
+    }
+
     private function get_one_topbar_menu( $name, $locations ) {
         if ( isset( $locations[ $name ] ) ) {
             $menu_id = (int) $locations[ $name ];
+        } else if ( ctype_digit( $name ) ) {
+            // A menu's id, as the settings page saves it and find_main_menu() gives it ("0" for none)
+            $menu_id = (int) $name;
         } else {
             $menu_object = wp_get_nav_menu_object( $name );
             $menu_id = $menu_object ? (int) $menu_object->term_id : 0;
