@@ -245,19 +245,11 @@ class BCC_Login_Client {
         // logs in with another client needs tokens of its own. They keep that session: a new one would replace
         // the login cookie, and with it the tokens of the other sites, which would then have to log in again.
         $sub = (string) ( $id_token_claims['sub'] ?? '' );
-        $token = $this->get_session_token_of_person( $manager, $sub, $expiration );
+        $token = $this->get_session_token_of_person( $manager, $user->ID, $sub, $expiration );
         $is_new_session = '' === $token;
 
         if ( $is_new_session ) {
             $token = $manager->create( $expiration );
-
-            // Tagged with the person once its token exists: the tag is keyed with it (see person_tag()). If this
-            // fails, the session just isn't reused by a later login.
-            $session = $manager->get( $token );
-            if ( is_array( $session ) ) {
-                $session['bcc_login_person'] = $this->_vault->person_tag( $sub, $token );
-                $manager->update( $token, $session );
-            }
         }
 
         // Seal the tokens with the session's token, which only the login cookie carries. Without them the
@@ -271,6 +263,11 @@ class BCC_Login_Client {
         }
         $this->reset_session();
 
+        // Who the session is for, sealed with it rather than in WordPress's list of the user's sessions (which this
+        // would rewrite a second time), so a later login of the same person in this browser keeps it. If this
+        // fails, that later login just starts a new session.
+        $this->_vault->save_person( $token, $user->ID, $sub, $manager->get( $token )['expiration'] ?? $expiration );
+
         // You did great, have a cookie!
         wp_set_auth_cookie( $user->ID, false, '', $token );
         do_action( 'wp_login', $user->user_login, $user );
@@ -282,16 +279,16 @@ class BCC_Login_Client {
      * person logged in to it. It then lasts at least until the new tokens expire. '' otherwise.
      *
      * @param WP_Session_Tokens $manager    The user's sessions.
+     * @param int               $user_id
      * @param string            $sub        Who the login is for: the ID token's subject.
      * @param int               $expiration When the new tokens expire.
      * @return string
      */
-    private function get_session_token_of_person( $manager, $sub, $expiration ) {
+    private function get_session_token_of_person( $manager, $user_id, $sub, $expiration ) {
         $token = wp_get_session_token();
-        $person = $this->_vault->person_tag( $sub, $token );
-        $session = '' !== $person ? $manager->get( $token ) : null;
+        $session = '' !== $token && $this->_vault->is_person( $token, $user_id, $sub ) ? $manager->get( $token ) : null;
 
-        if ( ! is_array( $session ) || ! hash_equals( $person, (string) ( $session['bcc_login_person'] ?? '' ) ) ) {
+        if ( ! is_array( $session ) ) {
             return '';
         }
 

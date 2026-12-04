@@ -14,7 +14,8 @@
  *
  * Data the plugin caches per person (e.g. their group memberships) is sealed the same way, with the session it was
  * loaded for, so it can't be read without that browser either. A person-update event marks such caches as outdated,
- * by a keyed hash of the person's UID.
+ * by a keyed hash of the person's UID. So is who each session is for (see save_person()), which lets a later login
+ * of the same person in that browser keep the session.
  *
  * Everything is stored as site transients: like the WordPress login, a session is shared by all sites of a network.
  * The tokens are stored per OIDC client though, so a site of the network that logs in with another client (or scope)
@@ -25,6 +26,7 @@ class BCC_Login_Session_Vault {
     const SID_PREFIX = 'bcc_login_sid_';
     const STATE_PREFIX = 'bcc_login_sid_by_state_';
     const CACHE_PREFIX = 'bcc_login_cache_';
+    const SESSION_PERSON_PREFIX = 'bcc_login_session_person_';
     const PERSON_UPDATED_PREFIX = 'bcc_login_person_updated_';
     const FORMAT = 'v1.';
 
@@ -39,20 +41,48 @@ class BCC_Login_Session_Vault {
     }
 
     /**
-     * Who a WordPress session is for, without saying who: the person's subject (sub), keyed with the session's
-     * token as well as the site's salt, so it can only be linked to a person with that browser's login cookie.
-     * '' if the ID token has no subject.
+     * Records who a WordPress session is for (the "person tag"), sealed like its tokens: a hash of the person's
+     * subject (the ID token's sub), keyed with the session's token. Not in WordPress's own list of the user's
+     * sessions, so storing it doesn't rewrite that list, and it can only be linked to a person with that browser's
+     * login cookie. Lasts as long as the session.
      *
+     * @param string $wp_token   The session's token.
+     * @param int    $user_id
      * @param string $sub
-     * @param string $wp_token The session's token.
-     * @return string
+     * @param int    $expiration When the session expires.
+     * @return bool Whether it was stored. Without it, a later login just doesn't keep the session.
      */
-    function person_tag( $sub, $wp_token ) {
-        if ( '' === (string) $sub || '' === (string) $wp_token ) {
-            return '';
+    function save_person( $wp_token, $user_id, $sub, $expiration ) {
+        $tag = $this->person_tag( $sub, $wp_token );
+        $ttl = (int) $expiration - time();
+        if ( '' === $tag || $ttl <= 0 ) {
+            return false;
         }
 
-        return substr( hash_hmac( 'sha256', (string) $sub, $this->key( $wp_token, 'person' ) ), 0, 32 );
+        $storage_name = $this->session_person_name( $wp_token );
+        $sealed = $this->seal( $wp_token, $storage_name, $user_id, array( 'p' => $tag ) );
+
+        return null !== $sealed && set_site_transient( self::SESSION_PERSON_PREFIX . $storage_name, $sealed, $ttl );
+    }
+
+    /**
+     * Whether a WordPress session is for this person (see save_person()).
+     *
+     * @param string $wp_token
+     * @param int    $user_id
+     * @param string $sub
+     * @return bool
+     */
+    function is_person( $wp_token, $user_id, $sub ) {
+        $tag = $this->person_tag( $sub, $wp_token );
+        if ( '' === $tag ) {
+            return false;
+        }
+
+        $storage_name = $this->session_person_name( $wp_token );
+        $data = $this->open( $wp_token, $storage_name, $user_id, get_site_transient( self::SESSION_PERSON_PREFIX . $storage_name ) );
+
+        return is_array( $data ) && isset( $data['p'] ) && is_string( $data['p'] ) && hash_equals( $tag, $data['p'] );
     }
 
     /**
@@ -288,6 +318,25 @@ class BCC_Login_Session_Vault {
      */
     private function cache_name( $wp_token, $name ) {
         return $this->name( 'cache', $name . '|' . $wp_token );
+    }
+
+    /**
+     * The name a session's person tag is stored under (see save_person()). Not per client: the session is shared.
+     */
+    private function session_person_name( $wp_token ) {
+        return $this->name( 'session-person', $wp_token );
+    }
+
+    /**
+     * The person tag: a hash of the person's subject, keyed with the session's token (and the salt), or '' if
+     * there's no subject or token.
+     */
+    private function person_tag( $sub, $wp_token ) {
+        if ( '' === (string) $sub || '' === (string) $wp_token ) {
+            return '';
+        }
+
+        return substr( hash_hmac( 'sha256', (string) $sub, $this->key( $wp_token, 'person' ) ), 0, 32 );
     }
 
     /**
