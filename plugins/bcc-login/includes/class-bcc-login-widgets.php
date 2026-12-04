@@ -246,6 +246,9 @@ class BCC_Login_Widgets {
         // - language="en", for the bar's own texts.
         // - hide-sign-in="true", for a site with a sign-in link of its own: no sign-in button for a visitor.
         // - hide-site-search="true": no search for a visitor, who otherwise gets the site's own search (/?s=).
+        // - logo="https://…/logo-white.svg": another image than the theme's logo, which the bar shows by default (an
+        //   attachment id or a path on the site work too); logo="" keeps the BCC logo. logo-href="/en/": where the
+        //   site's logo goes instead of the front page.
         //
         // The same embed serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token,
         // and the bar then shows the menu, the languages, the site's search and a sign-in button. The script puts the
@@ -261,7 +264,7 @@ class BCC_Login_Widgets {
 
     /**
      * The BCC topbar v2's script, from the shortcode's attributes or the settings page's choices: menu, drawer-menu,
-     * language, hide-sign-in and hide-site-search. With the setting chosen the shortcode prints nothing, so the two never
+     * language, hide-sign-in, hide-site-search, logo and logo-href. With the setting chosen the shortcode prints nothing, so the two never
      * both print; a theme that renders its header twice (into a buffer first, say) gets the bar each time, and the
      * widget's script adds one bar to the page.
      */
@@ -304,9 +307,11 @@ class BCC_Login_Widgets {
         if ( $drawer ) {
             $html .= 'data-drawer-menu="' . esc_attr(wp_json_encode($drawer, $json_flags)) . '" ';
         }
-        // Without the site's logo, the widget's own: the BCC logo, to bcc.no
-        if ( $logo['url'] !== '' ) {
-            $html .= 'data-logo="' . esc_url($logo['url']) . '" ';
+        // Without the site's logo, the widget's own: the BCC logo, to bcc.no. Escaped first, so that an address
+        // esc_url() refuses (a data: URI, say) leaves out the link and the name too.
+        $logo_url = esc_url( $logo['url'] );
+        if ( $logo_url !== '' ) {
+            $html .= 'data-logo="' . $logo_url . '" ';
             $html .= 'data-logo-href="' . esc_url($logo['href']) . '" ';
             $html .= 'data-logo-alt="' . esc_attr($logo['alt']) . '" ';
         }
@@ -346,11 +351,6 @@ class BCC_Login_Widgets {
     }
 
     /**
-     * The site's own search page, in the page's language (WPML and Polylang give home_url() the language's address),
-     * with the search parameter last and empty: the widget adds the encoded words to the end. Not add_query_arg(),
-     * which writes an empty parameter without its "=".
-     */
-    /**
      * The site's logo for the BCC topbar v2: the theme's (Customizer → Site Identity; in a block theme the Site Logo
      * block, which WordPress returns as the same theme mod), to the front page in the page's language, named after
      * the site. An empty url keeps the BCC logo. The shortcode's `logo` gives the bar another image ("" for the BCC
@@ -358,12 +358,11 @@ class BCC_Login_Widgets {
      */
     private function get_topbar_logo( $attributes ) {
         if ( array_key_exists( 'logo', $attributes ) ) {
-            $url = trim( (string) $attributes['logo'] );
+            $url = $this->topbar_logo_address( $attributes['logo'] );
         } else {
-            $logo_id = (int) get_theme_mod( 'custom_logo' );
-            $url = $logo_id ? (string) wp_get_attachment_image_url( $logo_id, 'full' ) : '';
+            $url = $this->topbar_logo_address( (int) get_theme_mod( 'custom_logo' ) );
         }
-        $href = trim( (string) ( $attributes['logo-href'] ?? '' ) );
+        $href = $this->site_address( $attributes['logo-href'] ?? '' );
 
         $logo = apply_filters( 'bcc_topbar_v2_logo', array(
             'url'  => $url,
@@ -372,12 +371,41 @@ class BCC_Login_Widgets {
             'alt'  => html_entity_decode( wp_strip_all_tags( (string) get_bloginfo( 'name' ) ), ENT_QUOTES, 'UTF-8' ),
         ), $attributes );
 
+        // What a filter gives back is checked like the rest: a value that isn't text counts as none
         $logo = is_array( $logo ) ? $logo : array();
+        $text = function ( $key ) use ( $logo ) {
+            return isset( $logo[ $key ] ) && is_scalar( $logo[ $key ] ) ? trim( (string) $logo[ $key ] ) : '';
+        };
         return array(
-            'url'  => trim( (string) ( $logo['url'] ?? '' ) ),
-            'href' => trim( (string) ( $logo['href'] ?? '' ) ),
-            'alt'  => trim( (string) ( $logo['alt'] ?? '' ) ),
+            'url'  => $this->site_address( $text( 'url' ) ),
+            'href' => $this->site_address( $text( 'href' ) ),
+            'alt'  => $text( 'alt' ),
         );
+    }
+
+    /**
+     * The logo's image: an attachment by id (the theme's logo, or logo="123"), else an address. The bar draws it at
+     * most 200 pixels wide (400 on a sharp screen), so an image from the media library comes in the 768 pixel size
+     * WordPress makes, where there is one, rather than as uploaded (an SVG has only the one).
+     */
+    private function topbar_logo_address( $logo ) {
+        if ( is_int( $logo ) || ( is_string( $logo ) && ctype_digit( trim( $logo ) ) ) ) {
+            $id = (int) $logo;
+            return $id ? (string) wp_get_attachment_image_url( $id, 'medium_large' ) : '';
+        }
+        return is_scalar( $logo ) ? $this->site_address( (string) $logo ) : '';
+    }
+
+    /**
+     * An address as the page's links take it: a path without a leading slash ("wp-content/…", "en/") is read from the
+     * site's front page, where esc_url() would have made it "http://wp-content/…".
+     */
+    private function site_address( $address ) {
+        $address = is_scalar( $address ) ? trim( (string) $address ) : '';
+        if ( $address === '' || preg_match( '#^([a-z][a-z0-9+.-]*:|/|\?|\#)#i', $address ) ) {
+            return $address;
+        }
+        return home_url( '/' . $address );
     }
 
     /** The site's front page in the page's language (Polylang or WPML), else its front page */
@@ -388,8 +416,13 @@ class BCC_Login_Widgets {
         return (string) apply_filters( 'wpml_home_url', home_url( '/' ) );
     }
 
+    /**
+     * The site's own search page, in the page's language (the front page above: Polylang gives home_url() the
+     * language's address only from a theme's files), with the search parameter last and empty: the widget adds the
+     * encoded words to the end. Not add_query_arg(), which writes an empty parameter without its "=".
+     */
     private function get_site_search_url() {
-        $home = home_url( '/' );
+        $home = $this->get_front_page_url();
         return $home . ( false === strpos( $home, '?' ) ? '?' : '&' ) . 's=';
     }
 
