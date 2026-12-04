@@ -18,7 +18,7 @@
 | OIDC_DEFAULT_VISIBILITY            | (Optional) Alternative to configuring via UI - see below  |
 | BCC_WP_FEED_KEY            | (Optional) Alternative to configuring via UI - see below  |
 | BCC_WP_MEMBER_ORGANIZATION_NAME            | (Optional) Alternative to configuring via UI - see below  |
-| BCC_TOPBAR                 | (Optional) Alternative to configuring via UI: `0` (none), `1` or `v1` (BCC topbar), `2` or `v2` (BCC topbar v2) - see below |
+| BCC_TOPBAR                 | (Optional) Alternative to configuring via UI: `0` (none), `1` or `v1` (BCC topbar), `2` or `v2` (BCC topbar v2) - see below. Any other value is left out, and the settings page says so. |
 | BCC_TOPBAR_V2_MENU, BCC_TOPBAR_V2_DRAWER_MENU, BCC_TOPBAR_V2_HIDE_SIGN_IN, BCC_TOPBAR_V2_HIDE_SITE_SEARCH | (Optional) Alternative to configuring via UI - see below |
 
 It is strongly discouraged to enable the *OIDC_CREATE_USERS* setting. This function will create users in Wordpress every time a new user logs in. Enabling this function can both result in poorer performance (due to less effective caching) and also result in GDPR infringement (storing personal data without a legitimate reason).
@@ -39,20 +39,22 @@ by contacting [support](it@bcc.no?subject=Support%Developer%BCC).
 
 ## Topbar
 
-Which bar the plugin adds to the top of every page:
+Which bar the plugin adds to the top of every page. The value in brackets is the one `BCC_TOPBAR` takes:
 
-1. **None**
-2. **BCC topbar** (the default) - the bar with the tools, the BCC search and the profile. It shows to signed-in users only.
-3. **BCC topbar v2** - the new bar, with the site's own menu and the page's languages (WPML or Polylang) around the tools, the BCC search and the profile. It shows to every visitor: signed-in members also get the BCC search, their tools and their profile, and other visitors a search of this site and a sign-in button.
+- **None** (`0`)
+- **BCC topbar** (`1`, the default) - the bar with the tools, the BCC search and the profile. It shows to signed-in users only.
+- **BCC topbar v2** (`2`) - the new bar, with the site's own menu and the page's languages (WPML or Polylang) around the tools, the BCC search and the profile. It shows to every visitor: signed-in members also get the BCC search, their tools and their profile, and other visitors a search of this site and a sign-in button.
 
 With **BCC topbar v2** chosen, four more settings appear:
 
-- **Menu** - the menu in the bar: a menu location of the theme or a menu's name, or several separated by commas, shown one after the other. Empty for the first location that has a menu. The help under the field lists the site's menus and the theme's locations.
-- **Drawer** (optional) - menus behind a menu button at every width, given the same way. The menu above then holds a few shortcuts for the bar; on a phone the drawer takes its place. For example: menu `under-meny`, drawer `venstre-meny,hoyre-meny`.
+- **Menu** - the menu in the bar, picked from the site's menus. Until you pick one, the site's main menu is chosen: a theme location called `primary`, `main`, `header` or `menu-1` (and a few like them), or else a menu called or slugged `main-menu`, `main`, `hovedmeny` or `primary`, or else the first theme location with a menu, or else the site's only menu. **No menu in the bar** leaves the bar without one, for a site with a drawer only.
+- **Drawer** (optional) - menus behind a menu button at every width, separated by commas and shown in that order, by slug or name. The help under the field lists the site's menus and the theme's locations. The menu above then holds a few shortcuts for the bar; on a phone the drawer takes its place. For example: menu *Under meny*, drawer `venstre-meny,hoyre-meny`.
 - **Sign-in** - hides the sign-in button, for a site with a sign-in link of its own.
 - **Search** - hides the search for visitors who aren't signed in, which otherwise goes to the site's own search page.
 
-The new bar is 64 pixels high (56 on a phone), where the BCC topbar is 48. A theme can use the CSS variable `--bcc-topbar-height`, which follows the bar on the page, and the body class `bcc-widget-topbar-v2`. A theme that adds the bar itself with the `[bcc-topbar-v2]` shortcode can keep doing so with the other choices; with **BCC topbar v2** chosen, the shortcode adds nothing.
+`BCC_TOPBAR_V2_MENU` takes the menu as a slug, a name, an id or a theme location, or several separated by commas. Empty, it is the site's main menu, as above. A setting given in wp-config.php or the environment wins over the settings page, which shows the stored value with a note, so saving the page doesn't copy it into the settings. The topbar's constants also count when they are `false` or `0`.
+
+The new bar is 64 pixels high (56 on a phone), where the BCC topbar is 48. A theme can use the CSS variable `--bcc-topbar-height`, which follows the bar on the page, and the body class `bcc-widget-topbar-v2`, which the plugin adds when this setting adds the bar. A theme that adds the bar itself with the `[bcc-topbar-v2]` shortcode in its header gets no class there (the `<body>` tag comes first); it knows it has the bar. With **BCC topbar v2** chosen, the shortcode adds nothing.
 
 ## Notification Email Branding
 

@@ -79,6 +79,11 @@ class BCC_Login_Settings_Provider {
     protected $option_name = 'bcc_login_settings';
     protected $options_page = 'bcc_login';
 
+    // The settings a constant or an environment variable gives, which the settings page can't change
+    private $_from_environment = array();
+    // A BCC_TOPBAR that isn't one of the choices, and was left out
+    private $_topbar_environment_ignored = '';
+
     /**
      * List of settings that can be defined by environment variables.
      *
@@ -135,19 +140,23 @@ class BCC_Login_Settings_Provider {
 
         // Set settings from environment variables.
         foreach ( $this->environment_variables as $key => $constant ) {
-            if ( defined( $constant ) && constant( $constant ) != '' ) {
-                $settings->$key = constant( $constant );
-            } else {
-                $env = getenv( $constant );
-                if ( $env !== false && $env != '') {
-                    $settings->$key = $env;
-                }
+            $value = $this->environment_value( $key );
+            if ( $value !== null ) {
+                $settings->$key = $value;
+                $this->_from_environment[ $key ] = true;
             }
         }
 
-        // The topbar as a number, whether it came from the option or the environment. The option used to be a
-        // checkbox, which saved "1" or "" (unticked), so a site keeps what it had.
-        $settings->topbar = self::topbar_version( $settings->topbar );
+        // The topbar as a number. The option used to be a checkbox, which saved "1" or "" (unticked), so a site keeps
+        // what it had. A BCC_TOPBAR that isn't one of the choices is left out, and the settings page says so: a typo
+        // mustn't take the topbar off a whole site.
+        $topbar = self::topbar_version( $settings->topbar );
+        if ( $topbar === null && isset( $this->_from_environment['topbar'] ) ) {
+            $this->_topbar_environment_ignored = (string) $settings->topbar;
+            unset( $this->_from_environment['topbar'] );
+            $topbar = self::topbar_version( get_option( 'bcc_topbar', 1 ) );
+        }
+        $settings->topbar = $topbar ?? 1;
         $settings->topbar_v2_hide_sign_in = filter_var( $settings->topbar_v2_hide_sign_in, FILTER_VALIDATE_BOOLEAN );
         $settings->topbar_v2_hide_site_search = filter_var( $settings->topbar_v2_hide_site_search, FILTER_VALIDATE_BOOLEAN );
 
@@ -252,13 +261,31 @@ class BCC_Login_Settings_Provider {
         $this->_coreapi = new BCC_Coreapi_Client($this->_settings, $this->_storage );
 
         add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_bcc_login_config_script' ) );
+        add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_topbar_setting_script' ) );
         add_action( 'admin_menu', array( $this, 'add_options_page' ) );
         add_action( 'admin_init', array( $this, 'register_settings' ) );
     }
 
     /**
+     * A setting's value from its constant in wp-config.php or else its environment variable, or null when neither
+     * gives one. The topbar's constants also count when they are false or 0 ("off"), which the older settings skip.
+     */
+    private function environment_value( $key ) {
+        $name = $this->environment_variables[ $key ];
+        if ( defined( $name ) ) {
+            $value = constant( $name );
+            $given = strpos( $key, 'topbar' ) === 0 ? ( $value !== '' && $value !== null ) : $value != '';
+            if ( $given ) {
+                return $value;
+            }
+        }
+        $env = getenv( $name );
+        return ( $env !== false && $env != '' ) ? $env : null;
+    }
+
+    /**
      * The topbar a value asks for: 2 for the BCC topbar v2 ("2", "v2"), 1 for the BCC topbar ("1", "v1", "true", …),
-     * 0 for none ("0", "", "false", …).
+     * 0 for none ("0", "", "false", …), or null for anything else.
      */
     public static function topbar_version( $value ) {
         $value = strtolower( trim( (string) $value ) );
@@ -268,28 +295,126 @@ class BCC_Login_Settings_Provider {
         if ( in_array( $value, array( '1', 'v1', 'true', 'on', 'yes' ), true ) ) {
             return 1;
         }
-        return 0;
+        if ( in_array( $value, array( '0', '', 'false', 'off', 'no', 'none' ), true ) ) {
+            return 0;
+        }
+        return null;
     }
 
     /** Keeps the topbar option to the three values the settings page offers */
     function sanitize_topbar( $value ) {
-        return (string) self::topbar_version( $value );
+        return (string) ( self::topbar_version( $value ) ?? 1 );
+    }
+
+    /**
+     * A list of menus as a field gives it: plain text, the commas between the names tidied. Unlike
+     * sanitize_text_field() it keeps percent-encoded slugs, which a menu with a name in another script has.
+     */
+    function sanitize_menu_list( $value ) {
+        return trim( preg_replace( '/\s*,\s*/', ',', preg_replace( '/[\r\n\t]+/', ' ', wp_strip_all_tags( (string) $value ) ) ) );
     }
 
     /** Whether a setting comes from a constant or an environment variable, which the settings page can't change */
     private function is_set_by_environment( $key ) {
-        $name = $this->environment_variables[ $key ] ?? '';
-        if ( $name === '' ) {
-            return false;
-        }
-        return ( defined( $name ) && constant( $name ) != '' ) || ( getenv( $name ) !== false && getenv( $name ) != '' );
+        return isset( $this->_from_environment[ $key ] );
     }
 
-    /** The note under a field the environment sets */
+    /**
+     * What a field shows: the option as stored, when the environment sets the setting, so that saving the page
+     * keeps the stored value instead of writing the environment's into it. Otherwise the setting.
+     */
+    private function field_value( $key, $option, $default = '' ) {
+        return $this->is_set_by_environment( $key ) ? get_option( $option, $default ) : $this->_settings->$key;
+    }
+
+    /** The note under a field the environment sets, or that a BCC_TOPBAR was left out */
     private function environment_note( $key ) {
+        if ( $key === 'topbar' && $this->_topbar_environment_ignored !== '' ) {
+            return ' <strong>' . sprintf(
+                /* translators: 1: the constant's name, 2: its value */
+                esc_html__( '%1$s is "%2$s", which isn’t one of the choices (0, 1, 2, v1, v2), so it is left out.', 'bcc-login' ),
+                '<code>BCC_TOPBAR</code>',
+                esc_html( $this->_topbar_environment_ignored )
+            ) . '</strong>';
+        }
         return $this->is_set_by_environment( $key )
             ? ' <strong>' . sprintf( esc_html__( 'Set by %s, which wins over this field.', 'bcc-login' ), '<code>' . esc_html( $this->environment_variables[ $key ] ) . '</code>' ) . '</strong>'
             : '';
+    }
+
+    /**
+     * Shows the BCC topbar v2's settings only while it is chosen: by the field, or by BCC_TOPBAR when that sets it.
+     * Only on this plugin's settings page.
+     */
+    function enqueue_topbar_setting_script( $hook_suffix ) {
+        if ( 'settings_page_' . $this->options_page !== $hook_suffix ) {
+            return;
+        }
+        $forced = $this->is_set_by_environment( 'topbar' ) ? (int) $this->_settings->topbar : null;
+        wp_register_script( 'bcc-login-topbar-setting', false, array(), false, true );
+        wp_enqueue_script( 'bcc-login-topbar-setting' );
+        wp_add_inline_script(
+            'bcc-login-topbar-setting',
+            '(function(){var forced=' . wp_json_encode( $forced ) . ';'
+            . 'function toggle(){var select=document.getElementById("bcc_topbar");'
+            . 'var v2=forced!==null?forced===2:!!select&&select.value==="2";'
+            . 'document.querySelectorAll("tr.bcc-topbar-v2-setting").forEach(function(row){row.style.display=v2?"":"none"})}'
+            . 'document.addEventListener("DOMContentLoaded",function(){toggle();var select=document.getElementById("bcc_topbar");'
+            . 'if(select)select.addEventListener("change",toggle)})})();'
+        );
+    }
+
+    /**
+     * The menu in the topbar v2: a list of the site's menus, with the main menu chosen until another is saved
+     * (BCC_Login_Widgets::find_main_menu()). A value the list doesn't have, such as several menus typed in an earlier
+     * version, stays as it is.
+     */
+    function render_topbar_menu_field( $args ) {
+        $saved = $args['value'];
+        $main = BCC_Login_Widgets::find_main_menu();
+        $selected = ( $saved === false || $saved === '' || $saved === null ) ? (string) $main : (string) $saved;
+
+        $choices = array( '0' => __( 'No menu in the bar', 'bcc-login' ) );
+        foreach ( (array) wp_get_nav_menus() as $menu ) {
+            $choices[ (string) $menu->term_id ] = $menu->name . ( (int) $menu->term_id === $main ? ' ' . __( '(the main menu)', 'bcc-login' ) : '' );
+        }
+        if ( ! array_key_exists( $selected, $choices ) ) {
+            /* translators: %s: a saved value, such as menu names */
+            $choices[ $selected ] = sprintf( __( 'Saved: %s', 'bcc-login' ), $selected );
+        }
+        ?>
+        <select id="<?php echo esc_attr( $args['name'] ); ?>" name="<?php echo esc_attr( $args['name'] ); ?>">
+            <?php foreach ( $choices as $value => $label ) : ?>
+                <option value="<?php echo esc_attr( $value ); ?>" <?php selected( (string) $value, $selected ); ?>><?php echo esc_html( $label ); ?></option>
+            <?php endforeach; ?>
+        </select>
+        <?php
+        $this->render_field_description( array(
+            'description' => $main
+                ? __( 'The site’s main menu is chosen until you pick another.', 'bcc-login' ) . ( $args['description'] ?? '' )
+                : __( 'This site has no menu that looks like a main menu (a theme location such as “primary” or a menu called “main-menu”), so pick one.', 'bcc-login' ) . ( $args['description'] ?? '' ),
+        ) );
+    }
+
+    /** The drawer's menus: names typed in order, with the site's menus and the theme's locations listed to choose from */
+    function render_topbar_drawer_field( $args ) {
+        $menus = array_map(
+            function ( $menu ) { return '<code>' . esc_html( $menu->slug ) . '</code> (' . esc_html( $menu->name ) . ')'; },
+            (array) wp_get_nav_menus()
+        );
+        $locations = array_map(
+            function ( $location ) { return '<code>' . esc_html( $location ) . '</code>'; },
+            array_keys( (array) get_registered_nav_menus() )
+        );
+        $args['description'] = __( 'Optional. Menus behind a menu button at every width, separated by commas and shown in that order: the menu above then holds a few shortcuts for the bar. On a phone the drawer takes the menu’s place.', 'bcc-login' )
+            . ' ' . sprintf(
+                /* translators: 1: this site's menus, 2: the theme's menu locations */
+                __( 'This site’s menus: %1$s. The theme’s menu locations: %2$s.', 'bcc-login' ),
+                $menus ? implode( ', ', $menus ) : '–',
+                $locations ? implode( ', ', $locations ) : '–'
+            )
+            . ( $args['description'] ?? '' );
+        $this->render_text_field( $args );
     }
 
     function enqueue_bcc_login_config_script() {
@@ -332,8 +457,8 @@ class BCC_Login_Settings_Provider {
      */
     function register_settings() {
         register_setting( $this->option_name, 'bcc_topbar', array( 'sanitize_callback' => array( $this, 'sanitize_topbar' ) ) );
-        register_setting( $this->option_name, 'bcc_topbar_v2_menu', array( 'sanitize_callback' => 'sanitize_text_field' ) );
-        register_setting( $this->option_name, 'bcc_topbar_v2_drawer_menu', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+        register_setting( $this->option_name, 'bcc_topbar_v2_menu', array( 'sanitize_callback' => array( $this, 'sanitize_menu_list' ) ) );
+        register_setting( $this->option_name, 'bcc_topbar_v2_drawer_menu', array( 'sanitize_callback' => array( $this, 'sanitize_menu_list' ) ) );
         register_setting( $this->option_name, 'bcc_topbar_v2_hide_sign_in' );
         register_setting( $this->option_name, 'bcc_topbar_v2_hide_site_search' );
         register_setting( $this->option_name, 'bcc_default_visibility' );
@@ -443,56 +568,44 @@ class BCC_Login_Settings_Provider {
             'general',
             array(
                 'name' => 'bcc_topbar',
-                'value' => $this->_settings->topbar,
+                'value' => $this->is_set_by_environment( 'topbar' ) ? ( self::topbar_version( get_option( 'bcc_topbar', 1 ) ) ?? 1 ) : $this->_settings->topbar,
                 'values' => array(
                     0 => __( 'None', 'bcc-login' ),
                     1 => __( 'BCC topbar', 'bcc-login' ),
                     2 => __( 'BCC topbar v2', 'bcc-login' ),
                 ),
                 'description' => __( 'The BCC topbar shows to signed-in users. The BCC topbar v2 shows to every visitor, with the site’s own menu and languages: signed-in members also get the BCC search, their tools and their profile, and other visitors a search of this site and a sign-in button.', 'bcc-login' )
-                    . $this->environment_note( 'topbar' )
-                    // The settings below are the v2's: shown with it only
-                    . '<script>document.addEventListener("DOMContentLoaded",function(){var s=document.getElementById("bcc_topbar");if(!s)return;function t(){document.querySelectorAll("tr.bcc-topbar-v2-setting").forEach(function(r){r.style.display=s.value==="2"?"":"none"})}s.addEventListener("change",t);t()})</script>'
+                    . $this->environment_note( 'topbar' ),
             )
         );
 
-        // The site's menus and the theme's menu locations, named in the menu fields' help
-        $menu_names = array_map( function ( $menu ) { return $menu->name; }, (array) wp_get_nav_menus() );
-        $menu_locations = array_keys( (array) get_registered_nav_menus() );
-        $menus_help = sprintf(
-            /* translators: 1: this site's menus, 2: the theme's menu locations */
-            __( 'This site’s menus: %1$s. The theme’s menu locations: %2$s.', 'bcc-login' ),
-            $menu_names ? esc_html( implode( ', ', $menu_names ) ) : '–',
-            $menu_locations ? esc_html( implode( ', ', $menu_locations ) ) : '–'
-        );
-
+        // The BCC topbar v2's own settings, shown while it is chosen (enqueue_topbar_setting_script). The menu fields
+        // list the site's menus when the page is drawn, not here: admin_init also runs for admin-ajax.php.
         add_settings_field(
             'bcc_topbar_v2_menu',
             __( 'Topbar v2: menu', 'bcc-login' ),
-            array( $this, 'render_text_field' ),
+            array( $this, 'render_topbar_menu_field' ),
             $this->options_page,
             'general',
             array(
                 'name' => 'bcc_topbar_v2_menu',
-                'value' => $this->_settings->topbar_v2_menu,
+                'value' => get_option( 'bcc_topbar_v2_menu', false ),
                 'class' => 'bcc-topbar-v2-setting',
-                'description' => __( 'The menu in the bar: a menu location of the theme or a menu’s name, or several separated by commas. Empty for the first location that has a menu.', 'bcc-login' )
-                    . ' ' . $menus_help . $this->environment_note( 'topbar_v2_menu' ),
+                'description' => $this->environment_note( 'topbar_v2_menu' ),
             )
         );
 
         add_settings_field(
             'bcc_topbar_v2_drawer_menu',
             __( 'Topbar v2: drawer', 'bcc-login' ),
-            array( $this, 'render_text_field' ),
+            array( $this, 'render_topbar_drawer_field' ),
             $this->options_page,
             'general',
             array(
                 'name' => 'bcc_topbar_v2_drawer_menu',
-                'value' => $this->_settings->topbar_v2_drawer_menu,
+                'value' => (string) $this->field_value( 'topbar_v2_drawer_menu', 'bcc_topbar_v2_drawer_menu' ),
                 'class' => 'bcc-topbar-v2-setting',
-                'description' => __( 'Optional. Menus behind a menu button at every width, given like the menu above, which then holds a few shortcuts for the bar. On a phone the drawer takes the menu’s place.', 'bcc-login' )
-                    . $this->environment_note( 'topbar_v2_drawer_menu' ),
+                'description' => $this->environment_note( 'topbar_v2_drawer_menu' ),
             )
         );
 
@@ -504,7 +617,7 @@ class BCC_Login_Settings_Provider {
             'general',
             array(
                 'name' => 'bcc_topbar_v2_hide_sign_in',
-                'value' => $this->_settings->topbar_v2_hide_sign_in,
+                'value' => filter_var( $this->field_value( 'topbar_v2_hide_sign_in', 'bcc_topbar_v2_hide_sign_in', false ), FILTER_VALIDATE_BOOLEAN ),
                 'class' => 'bcc-topbar-v2-setting',
                 'label' => __( 'Hide the sign-in button, for a site with a sign-in link of its own', 'bcc-login' ),
                 'description' => $this->is_set_by_environment( 'topbar_v2_hide_sign_in' ) ? trim( $this->environment_note( 'topbar_v2_hide_sign_in' ) ) : null,
@@ -519,7 +632,7 @@ class BCC_Login_Settings_Provider {
             'general',
             array(
                 'name' => 'bcc_topbar_v2_hide_site_search',
-                'value' => $this->_settings->topbar_v2_hide_site_search,
+                'value' => filter_var( $this->field_value( 'topbar_v2_hide_site_search', 'bcc_topbar_v2_hide_site_search', false ), FILTER_VALIDATE_BOOLEAN ),
                 'class' => 'bcc-topbar-v2-setting',
                 'label' => __( 'Hide the search for visitors who aren’t signed in (it goes to this site’s own search page)', 'bcc-login' ),
                 'description' => $this->is_set_by_environment( 'topbar_v2_hide_site_search' ) ? trim( $this->environment_note( 'topbar_v2_hide_site_search' ) ) : null,
@@ -1209,7 +1322,7 @@ class BCC_Login_Settings_Provider {
                 <?php echo isset( $args['readonly'] ) && $args['readonly'] ? 'readonly onclick="return false;"' : ''; ?>
             >
             <?php echo isset( $args['label'] ) ? $args['label'] : ''; ?>
-        <label>
+        </label>
         <?php
         $this->render_field_description( $args );
     }
@@ -1266,7 +1379,7 @@ class BCC_Login_Settings_Provider {
                 }
             ?>
             </select>
-        <label>
+        </label>
         <?php
         $this->render_field_description( $args );
     }
