@@ -11,7 +11,13 @@ class BCC_Login_Settings {
     public $member_organization_name;
     public $member_organization_claim_type;
     public $has_membership_claim_type;
+    // Which topbar the plugin adds to the site's pages: 0 none, 1 the BCC topbar, 2 the BCC topbar v2
     public $topbar;
+    // For the BCC topbar v2: its menus (theme menu locations or menu names, comma-separated), and what it leaves out
+    public $topbar_v2_menu = '';
+    public $topbar_v2_drawer_menu = '';
+    public $topbar_v2_hide_sign_in = false;
+    public $topbar_v2_hide_site_search = false;
     public $default_visibility;
     public $feed_key;
     public $show_protected_menu_items;
@@ -94,6 +100,11 @@ class BCC_Login_Settings_Provider {
         'coreapi_base_url'          => 'BCC_COREAPI_BASE_URL',
         'widgets_base_url'          => 'BCC_WIDGETS_BASE_URL',
         'widgets_audience'          => 'BCC_WIDGETS_AUDIENCE',
+        'topbar'                     => 'BCC_TOPBAR',
+        'topbar_v2_menu'             => 'BCC_TOPBAR_V2_MENU',
+        'topbar_v2_drawer_menu'      => 'BCC_TOPBAR_V2_DRAWER_MENU',
+        'topbar_v2_hide_sign_in'     => 'BCC_TOPBAR_V2_HIDE_SIGN_IN',
+        'topbar_v2_hide_site_search' => 'BCC_TOPBAR_V2_HIDE_SITE_SEARCH',
     );
 
     function __construct () {
@@ -107,6 +118,10 @@ class BCC_Login_Settings_Provider {
         $settings->member_organization_claim_type = 'https://login.bcc.no/claims/churchName';
         $settings->has_membership_claim_type = 'https://login.bcc.no/claims/hasMembership';
         $settings->topbar = get_option( 'bcc_topbar', 1 );
+        $settings->topbar_v2_menu = (string) get_option( 'bcc_topbar_v2_menu', '' );
+        $settings->topbar_v2_drawer_menu = (string) get_option( 'bcc_topbar_v2_drawer_menu', '' );
+        $settings->topbar_v2_hide_sign_in = get_option( 'bcc_topbar_v2_hide_sign_in', false );
+        $settings->topbar_v2_hide_site_search = get_option( 'bcc_topbar_v2_hide_site_search', false );
         $settings->show_protected_menu_items = get_option( 'show_protected_menu_items', 0);
         $settings->feed_key = get_option('bcc_feed_key', get_option('private_newsfeed_link', '') );
         $settings->coreapi_audience = 'api.bcc.no';
@@ -129,6 +144,12 @@ class BCC_Login_Settings_Provider {
                 }
             }
         }
+
+        // The topbar as a number, whether it came from the option or the environment. The option used to be a
+        // checkbox, which saved "1" or "" (unticked), so a site keeps what it had.
+        $settings->topbar = self::topbar_version( $settings->topbar );
+        $settings->topbar_v2_hide_sign_in = filter_var( $settings->topbar_v2_hide_sign_in, FILTER_VALIDATE_BOOLEAN );
+        $settings->topbar_v2_hide_site_search = filter_var( $settings->topbar_v2_hide_site_search, FILTER_VALIDATE_BOOLEAN );
 
         // Set settings from options
         $settings->default_visibility = get_option( 'bcc_default_visibility', $settings->default_visibility ?? 2 ); // default to authenticated users
@@ -235,6 +256,42 @@ class BCC_Login_Settings_Provider {
         add_action( 'admin_init', array( $this, 'register_settings' ) );
     }
 
+    /**
+     * The topbar a value asks for: 2 for the BCC topbar v2 ("2", "v2"), 1 for the BCC topbar ("1", "v1", "true", …),
+     * 0 for none ("0", "", "false", …).
+     */
+    public static function topbar_version( $value ) {
+        $value = strtolower( trim( (string) $value ) );
+        if ( in_array( $value, array( '2', 'v2' ), true ) ) {
+            return 2;
+        }
+        if ( in_array( $value, array( '1', 'v1', 'true', 'on', 'yes' ), true ) ) {
+            return 1;
+        }
+        return 0;
+    }
+
+    /** Keeps the topbar option to the three values the settings page offers */
+    function sanitize_topbar( $value ) {
+        return (string) self::topbar_version( $value );
+    }
+
+    /** Whether a setting comes from a constant or an environment variable, which the settings page can't change */
+    private function is_set_by_environment( $key ) {
+        $name = $this->environment_variables[ $key ] ?? '';
+        if ( $name === '' ) {
+            return false;
+        }
+        return ( defined( $name ) && constant( $name ) != '' ) || ( getenv( $name ) !== false && getenv( $name ) != '' );
+    }
+
+    /** The note under a field the environment sets */
+    private function environment_note( $key ) {
+        return $this->is_set_by_environment( $key )
+            ? ' <strong>' . sprintf( esc_html__( 'Set by %s, which wins over this field.', 'bcc-login' ), '<code>' . esc_html( $this->environment_variables[ $key ] ) . '</code>' ) . '</strong>'
+            : '';
+    }
+
     function enqueue_bcc_login_config_script() {
         wp_enqueue_style( 'primereact-css', BCC_LOGIN_URL . 'src/primereact/fluent-light/theme.css' );
 
@@ -274,7 +331,11 @@ class BCC_Login_Settings_Provider {
      * Registers settings for the settings page.
      */
     function register_settings() {
-        register_setting( $this->option_name, 'bcc_topbar' );
+        register_setting( $this->option_name, 'bcc_topbar', array( 'sanitize_callback' => array( $this, 'sanitize_topbar' ) ) );
+        register_setting( $this->option_name, 'bcc_topbar_v2_menu', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+        register_setting( $this->option_name, 'bcc_topbar_v2_drawer_menu', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+        register_setting( $this->option_name, 'bcc_topbar_v2_hide_sign_in' );
+        register_setting( $this->option_name, 'bcc_topbar_v2_hide_site_search' );
         register_setting( $this->option_name, 'bcc_default_visibility' );
         register_setting( $this->option_name, 'bcc_member_organization_name' );
         register_setting( $this->option_name, 'bcc_feed_key' );
@@ -377,13 +438,91 @@ class BCC_Login_Settings_Provider {
         add_settings_field(
             'bcc_topbar',
             __( 'Topbar', 'bcc-login' ),
-            array( $this, 'render_checkbox_field' ),
+            array( $this, 'render_select_field' ),
             $this->options_page,
             'general',
             array(
                 'name' => 'bcc_topbar',
                 'value' => $this->_settings->topbar,
-                'label' => __( 'Show the BCC topbar', 'bcc-login' )
+                'values' => array(
+                    0 => __( 'None', 'bcc-login' ),
+                    1 => __( 'BCC topbar', 'bcc-login' ),
+                    2 => __( 'BCC topbar v2', 'bcc-login' ),
+                ),
+                'description' => __( 'The BCC topbar shows to signed-in users. The BCC topbar v2 shows to every visitor, with the site’s own menu and languages: signed-in members also get the BCC search, their tools and their profile, and other visitors a search of this site and a sign-in button.', 'bcc-login' )
+                    . $this->environment_note( 'topbar' )
+                    // The settings below are the v2's: shown with it only
+                    . '<script>document.addEventListener("DOMContentLoaded",function(){var s=document.getElementById("bcc_topbar");if(!s)return;function t(){document.querySelectorAll("tr.bcc-topbar-v2-setting").forEach(function(r){r.style.display=s.value==="2"?"":"none"})}s.addEventListener("change",t);t()})</script>'
+            )
+        );
+
+        // The site's menus and the theme's menu locations, named in the menu fields' help
+        $menu_names = array_map( function ( $menu ) { return $menu->name; }, (array) wp_get_nav_menus() );
+        $menu_locations = array_keys( (array) get_registered_nav_menus() );
+        $menus_help = sprintf(
+            /* translators: 1: this site's menus, 2: the theme's menu locations */
+            __( 'This site’s menus: %1$s. The theme’s menu locations: %2$s.', 'bcc-login' ),
+            $menu_names ? esc_html( implode( ', ', $menu_names ) ) : '–',
+            $menu_locations ? esc_html( implode( ', ', $menu_locations ) ) : '–'
+        );
+
+        add_settings_field(
+            'bcc_topbar_v2_menu',
+            __( 'Topbar v2: menu', 'bcc-login' ),
+            array( $this, 'render_text_field' ),
+            $this->options_page,
+            'general',
+            array(
+                'name' => 'bcc_topbar_v2_menu',
+                'value' => $this->_settings->topbar_v2_menu,
+                'class' => 'bcc-topbar-v2-setting',
+                'description' => __( 'The menu in the bar: a menu location of the theme or a menu’s name, or several separated by commas. Empty for the first location that has a menu.', 'bcc-login' )
+                    . ' ' . $menus_help . $this->environment_note( 'topbar_v2_menu' ),
+            )
+        );
+
+        add_settings_field(
+            'bcc_topbar_v2_drawer_menu',
+            __( 'Topbar v2: drawer', 'bcc-login' ),
+            array( $this, 'render_text_field' ),
+            $this->options_page,
+            'general',
+            array(
+                'name' => 'bcc_topbar_v2_drawer_menu',
+                'value' => $this->_settings->topbar_v2_drawer_menu,
+                'class' => 'bcc-topbar-v2-setting',
+                'description' => __( 'Optional. Menus behind a menu button at every width, given like the menu above, which then holds a few shortcuts for the bar. On a phone the drawer takes the menu’s place.', 'bcc-login' )
+                    . $this->environment_note( 'topbar_v2_drawer_menu' ),
+            )
+        );
+
+        add_settings_field(
+            'bcc_topbar_v2_hide_sign_in',
+            __( 'Topbar v2: sign-in', 'bcc-login' ),
+            array( $this, 'render_checkbox_field' ),
+            $this->options_page,
+            'general',
+            array(
+                'name' => 'bcc_topbar_v2_hide_sign_in',
+                'value' => $this->_settings->topbar_v2_hide_sign_in,
+                'class' => 'bcc-topbar-v2-setting',
+                'label' => __( 'Hide the sign-in button, for a site with a sign-in link of its own', 'bcc-login' ),
+                'description' => $this->is_set_by_environment( 'topbar_v2_hide_sign_in' ) ? trim( $this->environment_note( 'topbar_v2_hide_sign_in' ) ) : null,
+            )
+        );
+
+        add_settings_field(
+            'bcc_topbar_v2_hide_site_search',
+            __( 'Topbar v2: search', 'bcc-login' ),
+            array( $this, 'render_checkbox_field' ),
+            $this->options_page,
+            'general',
+            array(
+                'name' => 'bcc_topbar_v2_hide_site_search',
+                'value' => $this->_settings->topbar_v2_hide_site_search,
+                'class' => 'bcc-topbar-v2-setting',
+                'label' => __( 'Hide the search for visitors who aren’t signed in (it goes to this site’s own search page)', 'bcc-login' ),
+                'description' => $this->is_set_by_environment( 'topbar_v2_hide_site_search' ) ? trim( $this->environment_note( 'topbar_v2_hide_site_search' ) ) : null,
             )
         );
 

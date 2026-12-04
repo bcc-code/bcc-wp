@@ -18,6 +18,8 @@
 | OIDC_DEFAULT_VISIBILITY            | (Optional) Alternative to configuring via UI - see below  |
 | BCC_WP_FEED_KEY            | (Optional) Alternative to configuring via UI - see below  |
 | BCC_WP_MEMBER_ORGANIZATION_NAME            | (Optional) Alternative to configuring via UI - see below  |
+| BCC_TOPBAR                 | (Optional) Alternative to configuring via UI: `0` (none), `1` or `v1` (BCC topbar), `2` or `v2` (BCC topbar v2) - see below |
+| BCC_TOPBAR_V2_MENU, BCC_TOPBAR_V2_DRAWER_MENU, BCC_TOPBAR_V2_HIDE_SIGN_IN, BCC_TOPBAR_V2_HIDE_SITE_SEARCH | (Optional) Alternative to configuring via UI - see below |
 
 It is strongly discouraged to enable the *OIDC_CREATE_USERS* setting. This function will create users in Wordpress every time a new user logs in. Enabling this function can both result in poorer performance (due to less effective caching) and also result in GDPR infringement (storing personal data without a legitimate reason).
 
@@ -35,11 +37,22 @@ This setting controls the default visability of new pages and posts.
 If the feed key has been filled out (with a random GUID), the RSS feed will be available at this URL. Please share this URL with BCC IT
 by contacting [support](it@bcc.no?subject=Support%Developer%BCC).
 
-## Enable TopBar
+## Topbar
 
-This enables BCC’s new top bar widget, that you already see on this website.
+Which bar the plugin adds to the top of every page:
 
-If you enable this, you can delete the old top bar script tag (See the documentation of the old top bar)
+1. **None**
+2. **BCC topbar** (the default) - the bar with the tools, the BCC search and the profile. It shows to signed-in users only.
+3. **BCC topbar v2** - the new bar, with the site's own menu and the page's languages (WPML or Polylang) around the tools, the BCC search and the profile. It shows to every visitor: signed-in members also get the BCC search, their tools and their profile, and other visitors a search of this site and a sign-in button.
+
+With **BCC topbar v2** chosen, four more settings appear:
+
+- **Menu** - the menu in the bar: a menu location of the theme or a menu's name, or several separated by commas, shown one after the other. Empty for the first location that has a menu. The help under the field lists the site's menus and the theme's locations.
+- **Drawer** (optional) - menus behind a menu button at every width, given the same way. The menu above then holds a few shortcuts for the bar; on a phone the drawer takes its place. For example: menu `under-meny`, drawer `venstre-meny,hoyre-meny`.
+- **Sign-in** - hides the sign-in button, for a site with a sign-in link of its own.
+- **Search** - hides the search for visitors who aren't signed in, which otherwise goes to the site's own search page.
+
+The new bar is 64 pixels high (56 on a phone), where the BCC topbar is 48. A theme can use the CSS variable `--bcc-topbar-height`, which follows the bar on the page, and the body class `bcc-widget-topbar-v2`. A theme that adds the bar itself with the `[bcc-topbar-v2]` shortcode can keep doing so with the other choices; with **BCC topbar v2** chosen, the shortcode adds nothing.
 
 ## Notification Email Branding
 
