@@ -76,7 +76,7 @@ class BCC_Login_Visibility {
         add_action( 'pre_get_posts', array( $this, 'recheck_unsupported_query' ), PHP_INT_MAX );
         add_filter( 'searchwp\query\mods', array( $this, 'filter_searchwp_mods' ), 10, 2 );
         add_filter( 'searchwp\query', array( $this, 'filter_searchwp_query' ), 10, 2 );
-        add_filter( 'wp_get_nav_menu_items', array( $this, 'filter_menu_items' ), 20 );
+        add_filter( 'wp_get_nav_menu_items', array( $this, 'filter_menu_items' ), 20, 3 );
         add_filter( 'render_block', array( $this, 'on_render_block' ), 10, 2 );
         add_filter( 'get_the_excerpt', array( $this, 'on_get_the_excerpt' ), 9, 2 );
 
@@ -1501,54 +1501,92 @@ class BCC_Login_Visibility {
     }
 
     /**
-     * Filters out menu items that the current users shouldn't see.
+     * Filters out menu items that the current users shouldn't see, and the items under them.
+     *
+     * Only menus being shown are filtered. The admin screens that edit menus, and the lists WordPress asks for with
+     * drafts (the menu editor, saving a menu, placing a new item, adding new pages to a menu), get every item: saving
+     * a menu deletes the items its list has and the editor didn't send, and the save numbers its items 1, 2, 3…
+     * instead of by their ids.
      *
      * @param WP_Post[] $items
+     * @param WP_Term   $menu
+     * @param array     $args The arguments wp_get_nav_menu_items() was called with
      * @return WP_Post[]
      */
-    function filter_menu_items( $items ) {
+    function filter_menu_items( $items, $menu = null, $args = array() ) {
+        if ( ( is_admin() && ! wp_doing_ajax() ) || ( isset( $args['post_status'] ) && 'publish' !== $args['post_status'] ) ) {
+            return $items;
+        }
+
         $level   = $this->_client->get_current_user_level();
-        // The ids of the removed items, as strings: an item's menu_item_parent comes from post meta as a string
-        // ("105") while its parent's ID is an integer (105), so a strict comparison of the two never matched.
-        $removed = array();
+        $hidden  = array();
+        $parents = array();
 
-        foreach ( $items as $key => $item ) {
-            // Don't render children of removed menu items. The menu lists a parent before its children, so a child
-            // is checked after its parent; without this, a theme's menu shows it at the top level instead.
-            if ( $item->menu_item_parent && in_array( (string) $item->menu_item_parent, $removed, true ) ) {
-                $removed[] = (string) $item->ID;
-                unset( $items[ $key ] );
-                continue;
+        // First each item on its own, keyed by its id as a string: an item's menu_item_parent comes from post meta as
+        // a string ("105"), while the ids are integers (105).
+        foreach ( $items as $item ) {
+            $id = $this->menu_item_key( $item );
+            $parents[ $id ] = (string) $item->menu_item_parent;
+            if ( $this->is_menu_item_hidden( $item, $level ) ) {
+                $hidden[ $id ] = true;
             }
+        }
 
-            if ( $item->object == 'custom' || in_array( $item->object, $this->visibility_post_types, true ) ) {
-                $visibility = (int) get_post_meta( $item->object_id, 'bcc_login_visibility', true );
-                if (!$visibility) {
-                    $visibility = $this->_settings->default_visibility;
-                }
-
-                // Hide public-only menu items for users who are logged in (including editors), but not in the Admin Dashboard
-                if ( $visibility == self::VISIBILITY_PUBLIC_ONLY && is_user_logged_in() && !is_admin() ) {
-                    $removed[] = (string) $item->ID;
+        // Then the items under a hidden one, however deep and wherever they are in the list (a preview or another
+        // order can list a child before its parent). Without this a theme's menu shows them at the top level.
+        foreach ( $items as $key => $item ) {
+            $id   = $this->menu_item_key( $item );
+            $seen = array();
+            // Up to the top (parent "0"), an item that isn't in the list, or an item met before (a menu can point an
+            // item at itself)
+            while ( isset( $parents[ $id ] ) && ! isset( $seen[ $id ] ) ) {
+                if ( isset( $hidden[ $id ] ) ) {
                     unset( $items[ $key ] );
-                    continue;
+                    break;
                 }
-
-                // Otherwise, show everything to editors
-                if ( current_user_can( 'edit_posts' ) || $this->_settings->show_protected_menu_items ) {
-                    continue;
-                }
-
-                if ( $visibility && $visibility > $level ) {
-                    $removed[] = (string) $item->ID;
-                    unset( $items[ $key ] );
-                }
-
-                // TODO: Check group-based visibility
+                $seen[ $id ] = true;
+                $id = $parents[ $id ];
             }
         }
 
         return $items;
+    }
+
+    /**
+     * The id a menu item's children name as their menu_item_parent. That is the database id: a list asked for with
+     * output_key "ID" numbers the items' ID 1, 2, 3…, while db_id stays. The items WPML and Polylang add have ids that
+     * aren't numbers ("wpml-ls-2-en", "123-en"), which are their own.
+     */
+    private function menu_item_key( $item ) {
+        if ( is_numeric( $item->ID ) && ! empty( $item->db_id ) ) {
+            return (string) $item->db_id;
+        }
+        return (string) $item->ID;
+    }
+
+    /** Whether the user may not see the menu item itself, by the visibility of what it links to */
+    private function is_menu_item_hidden( $item, $level ) {
+        if ( $item->object != 'custom' && ! in_array( $item->object, $this->visibility_post_types, true ) ) {
+            return false;
+        }
+
+        $visibility = (int) get_post_meta( $item->object_id, 'bcc_login_visibility', true );
+        if (!$visibility) {
+            $visibility = $this->_settings->default_visibility;
+        }
+
+        // Hide public-only menu items for users who are logged in (including editors), but not in the Admin Dashboard
+        if ( $visibility == self::VISIBILITY_PUBLIC_ONLY && is_user_logged_in() && !is_admin() ) {
+            return true;
+        }
+
+        // Otherwise, show everything to editors
+        if ( current_user_can( 'edit_posts' ) || $this->_settings->show_protected_menu_items ) {
+            return false;
+        }
+
+        // TODO: Check group-based visibility
+        return $visibility && $visibility > $level;
     }
 
     private function get_current_user_groups() {
