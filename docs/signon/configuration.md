@@ -23,7 +23,7 @@
 
 It is strongly discouraged to enable the *OIDC_CREATE_USERS* setting. This function will create users in Wordpress every time a new user logs in. Enabling this function can both result in poorer performance (due to less effective caching) and also result in GDPR infringement (storing personal data without a legitimate reason).
 
-Since BCC Login 1.4 the accounts it creates hold nothing that identifies the person: the username is their [anonymized person UID](getting-user-information.md#storing-something-per-person), and they have no email or name (WordPress shows the username as their name). Accounts created by earlier versions (with the person ID as username, and the person's email and name) are still found and used, and are not changed.
+Since BCC Login 1.4 the accounts it creates hold no email or name: the username is the person's [anonymized person UID](getting-user-information.md#storing-something-per-person), and WordPress shows it as their name. Accounts with a role above subscriber get the plain person ID as username instead, so they can be linked to the person. Accounts created by earlier versions are converted once, except administrators' accounts. See [Upgrading BCC Login](upgrading.md#_1-4-person-accounts-no-longer-hold-names-or-email).
 
 ## Default Content Access
 

@@ -4,7 +4,7 @@ What changes for sites, themes and plugins with BCC Login 1.3 and 1.4. Together 
 
 - **1.3, tokens:** the visitor's access and ID tokens are stored encrypted, with a key that only their browser's WordPress login cookie provides.
 - **1.4, group memberships:** cached per person, encrypted with a key derived from the person's UID.
-- **1.4, accounts:** the accounts that "Create missing users" creates hold nothing that identifies the person.
+- **1.4, accounts:** the accounts BCC Login creates per person hold no names or email, and those it created before are converted.
 - **1.4, per-person data on sites:** there's a new **anonymized person UID** for anything a site stores per person (see [Storing something per person](getting-user-information.md#storing-something-per-person)).
 
 Most sites need no changes. Read on if you're a site owner, or if your theme or plugin reads the tokens, the old `oidc_*` transients or cookie, or the cached group memberships.
@@ -72,12 +72,25 @@ The tokens belong to the WordPress session they were stored with. A plugin that 
 - **Person updates:** a person-update event makes the next request of that person fetch them again.
 - **`BCC_Coreapi_Client::get_groups_for_user()` no longer caches:** every call asks Core API. The role shortcodes (`[bcc_my_roles]`, `[bcc_get_all_my_roles]`, `[has_bcc_role_with_full_content_access]`) and the visibility rules use the cache and are unchanged.
 
-### 1.4: "Create missing users" creates anonymous accounts
+### 1.4: Person accounts no longer hold names or email
+
+This is about the accounts BCC Login creates per person ("Create missing users"), not the shared member and subscriber accounts.
 
 - **New accounts:** the username is the person's anonymized person UID, and they have no email, first name, last name or nickname. WordPress shows the username as their name.
-- **Code that may be affected:** code showing these users' names (e.g. as comment authors), sending them email, or requiring an email.
+- **Accounts with a role above subscriber** (on any site of a network, or a network administrator) get the plain person ID as username instead, at the person's next login, so they can be linked to the person if that's ever needed. They keep their display name and nickname (e.g. for bylines), and keep the person ID if their role is lowered later.
+- **Accounts created before 1.4 are converted once,** shortly after the update:
+  - **Removed right away:** the email, first name and last name.
+  - **Accounts at subscriber level:** they also show their username as their name.
+  - **The username:** stays the person ID until the person's next login. It then becomes the anonymized person UID (or stays the person ID for roles above subscriber).
+- **Which accounts are converted:** only the ones BCC Login created. Their username is a person ID (only digits) and their nickname differs from it, since BCC Login set it to the given name, while WordPress's own user screens, WP-CLI and hosting dashboards leave it as the username.
+- **Which accounts are left as they are:**
+  - administrators' accounts (on any site, and network administrators);
+  - the shared member and subscriber accounts;
+  - accounts created any other way.
+- **Managed accounts are marked:** BCC Login marks the accounts it manages with the user meta `bcc_login_account` (`anonymous` or `person-id`), and only ever changes those.
+- **Renaming logs out other browsers:** when an account's username changes, the person is logged out of their other browsers once, as the WordPress login cookie holds the username. The author URL (`/author/<username>`) changes with it.
+- **Code that may be affected:** code showing these users' names (e.g. as comment authors), sending them email (e.g. comment notifications to post authors), requiring an email, or looking users up by their old username.
 - **The person's name is still available** from `get_current_id_token_claims()` while they visit.
-- **Existing accounts are untouched:** accounts created before 1.4 (with the person ID as username) are still found and used, and aren't changed.
 
 ## New in 1.4: storing something per person
 
