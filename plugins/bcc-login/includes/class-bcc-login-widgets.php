@@ -203,13 +203,17 @@ class BCC_Login_Widgets {
         // The new topbar: a bar with the site's own menu and the page's languages, around the tools, the search and
         // the profile menu of the first topbar. [bcc-topbar-v2 menu="primary"] takes a menu location of the theme, or
         // a menu's name, slug or id, or several of them separated by commas (menu="venstre-meny,hoyre-meny"), which
-        // the bar shows one after the other; without one, the first location that has a menu. Optionally with
-        // language="en", for the bar's own texts. A theme puts it in its header template:
-        // echo do_shortcode('[bcc-topbar-v2 menu="primary"]').
+        // the bar shows one after the other; without one, the first location that has a menu. A theme puts it in its
+        // header template: echo do_shortcode('[bcc-topbar-v2 menu="primary"]'). Optionally with:
+        // - drawer-menu="venstre-meny,hoyre-meny": menus taken the same way, for a drawer behind a menu button at every
+        //   width, where menu holds a few shortcuts for the bar. On a phone the drawer takes the menu's place.
+        // - language="en", for the bar's own texts.
+        // - hide-sign-in="true", for a site with a sign-in link of its own: no sign-in button for a visitor.
+        // - hide-site-search="true": no search for a visitor, who otherwise gets the site's own search (/?s=).
         //
         // The same embed serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token,
-        // and the bar then shows the menu, the languages and a sign-in button. The script puts the bar first in
-        // <body>, and on a page that also has the first topbar the widget lets this one take its place.
+        // and the bar then shows the menu, the languages, the site's search and a sign-in button. The script puts the
+        // bar first in <body>, and on a page that also has the first topbar the widget lets this one take its place.
         add_shortcode( 'bcc-topbar-v2', function ($attributes) {
             if ( wp_is_json_request() || is_customize_preview() ) {
                 return '';
@@ -226,6 +230,12 @@ class BCC_Login_Widgets {
             // A filter may drop or reorder entries: the widget takes lists, never keyed objects
             $menu = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_menu', $this->get_topbar_menu( (string) ( $attributes['menu'] ?? '' ) ), $attributes ) );
             $languages = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_languages', $this->get_topbar_languages(), $attributes ) );
+            // Only when asked for: without a drawer menu the bar has no drawer
+            $drawer_menus = trim( (string) ( $attributes['drawer-menu'] ?? '' ) );
+            $drawer = $this->as_topbar_list( apply_filters( 'bcc_topbar_v2_drawer_menu', $drawer_menus === '' ? array() : $this->get_topbar_menu( $drawer_menus ), $attributes ) );
+
+            $hide_sign_in = filter_var( $attributes['hide-sign-in'] ?? false, FILTER_VALIDATE_BOOLEAN );
+            $hide_site_search = filter_var( $attributes['hide-site-search'] ?? false, FILTER_VALIDATE_BOOLEAN );
 
             // Where the visitor comes back to after signing in: the page they are on, query string and all
             $login_url = wp_login_url( $this->get_current_page_url() );
@@ -242,7 +252,15 @@ class BCC_Login_Widgets {
             $html .= 'data-language="' . esc_attr($language) . '" ';
             $html .= 'data-menu="' . esc_attr(wp_json_encode($menu, $json_flags)) . '" ';
             $html .= 'data-languages="' . esc_attr(wp_json_encode($languages, $json_flags)) . '" ';
-            $html .= 'data-login-url="' . esc_url($login_url) . '" ';
+            if ( $drawer ) {
+                $html .= 'data-drawer-menu="' . esc_attr(wp_json_encode($drawer, $json_flags)) . '" ';
+            }
+            if ( ! $hide_sign_in ) {
+                $html .= 'data-login-url="' . esc_url($login_url) . '" ';
+            }
+            if ( ! $hide_site_search ) {
+                $html .= 'data-site-search-url="' . esc_url($this->get_site_search_url()) . '" ';
+            }
             // This widget has no /widgets/...Js URL.
             $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/topbar-v2.js') . '" defer></script>';
 
@@ -269,6 +287,16 @@ class BCC_Login_Widgets {
         $origin = ( $home['scheme'] ?? ( is_ssl() ? 'https' : 'http' ) ) . '://' . ( $home['host'] ?? '' ) . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
         $request_uri = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '/';
         return $origin . '/' . ltrim( $request_uri, '/' );
+    }
+
+    /**
+     * The site's own search page, in the page's language (WPML and Polylang give home_url() the language's address),
+     * with the search parameter last and empty: the widget adds the encoded words to the end. Not add_query_arg(),
+     * which writes an empty parameter without its "=".
+     */
+    private function get_site_search_url() {
+        $home = home_url( '/' );
+        return $home . ( false === strpos( $home, '?' ) ? '?' : '&' ) . 's=';
     }
 
     /** A list as the widget takes it: an array with keys 0, 1, 2…, its entries' children too. */
