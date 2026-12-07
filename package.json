@@ -10,7 +10,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.3.0",
-    "@wordpress/scripts": "^37.0.0",
+    "@wordpress/scripts": "^37.2.0",
     "yarn": "^1.22.19"
   },
   "engines": {
