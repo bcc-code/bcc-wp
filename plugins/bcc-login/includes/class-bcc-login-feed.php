@@ -9,6 +9,7 @@ class BCC_Login_Feed {
         $this->_client = $client;
         add_action( 'pre_get_posts', array( $this, 'add_paging_support') );
         add_filter('the_excerpt_rss', array( $this, 'add_image_to_rss' ));
+        add_filter( 'wp_trim_excerpt', array( $this, 'describe_page_built_items' ), 10, 2 );
         add_filter( 'the_category_rss', array( $this, 'add_internal_category_to_member_items'), 10, 2 ); 
         // Runs before the visibility filter (priority 10), so that filter decides on
         // the post types this feed lists rather than the post type named in its URL.
@@ -110,6 +111,38 @@ class BCC_Login_Feed {
         if ( has_post_thumbnail( $post->ID ) )
             $content = '<div>' . get_the_post_thumbnail( $post->ID, 'large') . '</div>' . $content;
         return $content;
+    }
+
+    // A page built with a page builder (Flatsome's UX Builder on event.bcc.no) is shortcodes from start to end. Without
+    // an excerpt of its own, WordPress makes the feed's <description> from the text with the shortcodes taken out
+    // (wp_trim_excerpt), and nothing is left: every page item had an empty description, so the widgets' search showed
+    // its address instead. The text is then taken from the page as it renders, as <content:encoded> has it, and
+    // shortened as WordPress shortens excerpts. Only in feeds, and only when the excerpt came out empty.
+    function describe_page_built_items( $text, $raw_excerpt ) {
+        if ( ! is_feed() || '' !== trim( $raw_excerpt ) || '' !== trim( wp_strip_all_tags( $text ) ) ) {
+            return $text;
+        }
+
+        // Rendering runs the content's filters, and one that asks for the excerpt would come back here.
+        static $rendering = false;
+        if ( $rendering ) {
+            return $text;
+        }
+
+        $rendering = true;
+        try {
+            $rendered = apply_filters( 'the_content', get_the_content() );
+        } finally {
+            $rendering = false;
+        }
+
+        $excerpt_length = (int) apply_filters( 'excerpt_length', 55 );
+        $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
+
+        // A line break or a block's edge becomes a space, or "MOSS<br>E-post" read "MOSSE-post". wp_strip_all_tags then
+        // drops <style> and <script> with what's in them: Flatsome's pages start with a style block.
+        $rendered = preg_replace( '/<(?:br|\/?(?:p|div|li|h[1-6]|td|th|tr|section|header|footer|ul|ol))\b[^>]*>/i', ' ', $rendered );
+        return wp_trim_words( wp_strip_all_tags( $rendered ), $excerpt_length, $excerpt_more );
     }
 
     function add_internal_category_to_member_items($the_list, $type) {
