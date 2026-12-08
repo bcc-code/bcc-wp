@@ -9,7 +9,7 @@ class BCC_Login_Feed {
         $this->_client = $client;
         add_action( 'pre_get_posts', array( $this, 'add_paging_support') );
         add_filter('the_excerpt_rss', array( $this, 'add_image_to_rss' ));
-        add_filter( 'wp_trim_excerpt', array( $this, 'describe_page_built_items' ), 10, 2 );
+        add_filter( 'the_excerpt_rss', array( $this, 'describe_page_built_items' ), 9 );
         add_filter( 'the_category_rss', array( $this, 'add_internal_category_to_member_items'), 10, 2 ); 
         // Runs before the visibility filter (priority 10), so that filter decides on
         // the post types this feed lists rather than the post type named in its URL.
@@ -117,32 +117,64 @@ class BCC_Login_Feed {
     // an excerpt of its own, WordPress makes the feed's <description> from the text with the shortcodes taken out
     // (wp_trim_excerpt), and nothing is left: every page item had an empty description, so the widgets' search showed
     // its address instead. The text is then taken from the page as it renders, as <content:encoded> has it, and
-    // shortened as WordPress shortens excerpts. Only in feeds, and only when the excerpt came out empty.
-    function describe_page_built_items( $text, $raw_excerpt ) {
-        if ( ! is_feed() || '' !== trim( $raw_excerpt ) || '' !== trim( wp_strip_all_tags( $text ) ) ) {
-            return $text;
+    // shortened as WordPress shortens excerpts.
+    //
+    // Only the item's own <description> (the_excerpt_rss, before add_image_to_rss), and only in a feed with the full
+    // text: the page renders as it does for <content:encoded> (the_content, bcc-login's block visibility included), so
+    // the description shows nothing the item doesn't already. A feed set to summaries (rss_use_excerpt) has no
+    // <content:encoded>, and keeps WordPress's excerpt. (Flatsome keeps its pages in a flatsome/uxbuilder block, so
+    // they count as block posts.)
+    function describe_page_built_items( $excerpt ) {
+        $post = get_post();
+        if ( ! $post instanceof WP_Post || get_option( 'rss_use_excerpt' ) || $this->has_words( $excerpt ) ) {
+            return $excerpt;
         }
 
-        // Rendering runs the content's filters, and one that asks for the excerpt would come back here.
+        // Rendering runs the content's filters, and one that asks for the feed's excerpt would come back here.
         static $rendering = false;
         if ( $rendering ) {
-            return $text;
+            return $excerpt;
         }
 
+        // bcc_magic_link makes a 60-day login link for whoever renders it: not something for a feed's summary. The
+        // images' srcset and lazy loading are left out too, as wp_trim_excerpt() leaves them out: they're stripped.
+        $no_magic_link = function ( $output, $tag ) {
+            return 'bcc_magic_link' === $tag ? '' : $output;
+        };
+        $content_tags = has_filter( 'the_content', 'wp_filter_content_tags' );
+
         $rendering = true;
+        add_filter( 'pre_do_shortcode_tag', $no_magic_link, 10, 2 );
+        if ( false !== $content_tags ) {
+            remove_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
+        }
         try {
-            $rendered = apply_filters( 'the_content', get_the_content() );
+            $rendered = apply_filters( 'the_content', get_the_content( null, false, $post ) );
         } finally {
+            if ( false !== $content_tags ) {
+                add_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
+            }
+            remove_filter( 'pre_do_shortcode_tag', $no_magic_link, 10 );
             $rendering = false;
         }
 
-        $excerpt_length = (int) apply_filters( 'excerpt_length', 55 );
-        $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
+        // Every tag becomes a space, or words a <br> or a block edge separated ran together ("MOSS<br>E-post" read
+        // "MOSSE-post"), after <style> and <script> are dropped with their contents: Flatsome's pages start with a style
+        // block.
+        $text = preg_replace( '@<(script|style)[^>]*?>.*?</\1>@si', ' ', $rendered );
+        $text = preg_replace( '/<[^>]*>/', ' ', $text );
 
-        // A line break or a block's edge becomes a space, or "MOSS<br>E-post" read "MOSSE-post". wp_strip_all_tags then
-        // drops <style> and <script> with what's in them: Flatsome's pages start with a style block.
-        $rendered = preg_replace( '/<(?:br|\/?(?:p|div|li|h[1-6]|td|th|tr|section|header|footer|ul|ol))\b[^>]*>/i', ' ', $rendered );
-        return wp_trim_words( wp_strip_all_tags( $rendered ), $excerpt_length, $excerpt_more );
+        $excerpt_length = (int) apply_filters( 'excerpt_length', (int) _x( '55', 'excerpt_length' ) );
+        $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
+        $description    = wp_trim_words( $text, $excerpt_length, $excerpt_more );
+
+        // The feed puts the description in a CDATA section, which "]]>" in the page's text would end.
+        return $this->has_words( $description ) ? str_replace( ']]>', ']]&gt;', $description ) : $excerpt;
+    }
+
+    // Whether a text has a letter or a digit: a page-built page's excerpt can be just "&nbsp;" left between shortcodes.
+    private function has_words( $text ) {
+        return 1 === preg_match( '/[\p{L}\p{N}]/u', html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES, 'UTF-8' ) );
     }
 
     function add_internal_category_to_member_items($the_list, $type) {
