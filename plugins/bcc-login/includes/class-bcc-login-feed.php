@@ -9,7 +9,7 @@ class BCC_Login_Feed {
         $this->_client = $client;
         add_action( 'pre_get_posts', array( $this, 'add_paging_support') );
         add_filter('the_excerpt_rss', array( $this, 'add_image_to_rss' ));
-        add_filter( 'the_excerpt_rss', array( $this, 'describe_page_built_items' ), 9 );
+        add_filter( 'the_excerpt_rss', array( $this, 'describe_page_built_items' ), 20 );
         add_filter( 'the_category_rss', array( $this, 'add_internal_category_to_member_items'), 10, 2 ); 
         // Runs before the visibility filter (priority 10), so that filter decides on
         // the post types this feed lists rather than the post type named in its URL.
@@ -115,66 +115,71 @@ class BCC_Login_Feed {
 
     // A page built with a page builder (Flatsome's UX Builder on event.bcc.no) is shortcodes from start to end. Without
     // an excerpt of its own, WordPress makes the feed's <description> from the text with the shortcodes taken out
-    // (wp_trim_excerpt), and nothing is left: every page item had an empty description, so the widgets' search showed
-    // its address instead. The text is then taken from the page as it renders, as <content:encoded> has it, and
-    // shortened as WordPress shortens excerpts.
+    // (wp_trim_excerpt), and nothing is left: every such page had an empty description, so the widgets' search showed
+    // its address instead. The description is then made from the page as <content:encoded> has it, shortened as
+    // WordPress shortens excerpts.
     //
-    // Only the item's own <description> (the_excerpt_rss, before add_image_to_rss), and only in a feed with the full
-    // text: the page renders as it does for <content:encoded> (the_content, bcc-login's block visibility included), so
-    // the description shows nothing the item doesn't already. A feed set to summaries (rss_use_excerpt) has no
-    // <content:encoded>, and keeps WordPress's excerpt. (Flatsome keeps its pages in a flatsome/uxbuilder block, so
-    // they count as block posts.)
+    // Only when all of these hold, so every other item's description stays as it was:
+    // - the post has no excerpt of its own (one that is only an image stays as its author wrote it);
+    // - the feed has the full text. The page renders as for <content:encoded> (get_the_content_feed(): the_content with
+    //   bcc-login's block visibility, then the_content_feed, where TranslatePress translates it), so the description
+    //   shows nothing the item doesn't already. A feed set to summaries (rss_use_excerpt) has no <content:encoded> and
+    //   keeps WordPress's excerpt;
+    // - the content has shortcodes, which is what WordPress's excerpt leaves out. A post that is only images, or whose
+    //   text a plugin adds as it renders, keeps its empty description;
+    // - the description WordPress made has no words.
+    //
+    // It runs after the other the_excerpt_rss filters (add_image_to_rss and TranslatePress, both at 10) and adds the
+    // text after what they made: the image stays, and TranslatePress doesn't translate the text a second time. Core's
+    // ent2ncr() (priority 8) has run by then, so it's applied here. Such a page renders twice: here and for
+    // <content:encoded>.
     function describe_page_built_items( $excerpt ) {
         $post = get_post();
-        if ( ! $post instanceof WP_Post || get_option( 'rss_use_excerpt' ) || $this->has_words( $excerpt ) ) {
+        if ( ! $post instanceof WP_Post
+            || '' !== trim( $post->post_excerpt )
+            || ! $this->is_full_text_feed()
+            || ! $this->has_shortcodes( $post->post_content )
+            || $this->has_words( $excerpt ) ) {
             return $excerpt;
         }
 
-        // Rendering runs the content's filters, and one that asks for the feed's excerpt would come back here.
-        static $rendering = false;
-        if ( $rendering ) {
-            return $excerpt;
-        }
-
-        // bcc_magic_link makes a 60-day login link for whoever renders it: not something for a feed's summary. The
-        // images' srcset and lazy loading are left out too, as wp_trim_excerpt() leaves them out: they're stripped.
-        $no_magic_link = function ( $output, $tag ) {
-            return 'bcc_magic_link' === $tag ? '' : $output;
-        };
-        $content_tags = has_filter( 'the_content', 'wp_filter_content_tags' );
-
-        $rendering = true;
-        add_filter( 'pre_do_shortcode_tag', $no_magic_link, 10, 2 );
-        if ( false !== $content_tags ) {
-            remove_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
-        }
-        try {
-            $rendered = apply_filters( 'the_content', get_the_content( null, false, $post ) );
-        } finally {
-            if ( false !== $content_tags ) {
-                add_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
-            }
-            remove_filter( 'pre_do_shortcode_tag', $no_magic_link, 10 );
-            $rendering = false;
-        }
-
-        // Every tag becomes a space, or words a <br> or a block edge separated ran together ("MOSS<br>E-post" read
-        // "MOSSE-post"), after <style> and <script> are dropped with their contents: Flatsome's pages start with a style
-        // block.
-        $text = preg_replace( '@<(script|style)[^>]*?>.*?</\1>@si', ' ', $rendered );
-        $text = preg_replace( '/<[^>]*>/', ' ', $text );
-
+        // Every tag becomes a space first, or words a <br> or a block edge separated run together ("MOSS<br>E-post"
+        // read "MOSSE-post"). wp_trim_words() then strips the tags, and <style> and <script> with their contents
+        // (Flatsome's pages start with a style block).
+        $rendered       = get_the_content_feed( $this->feed_type() );
         $excerpt_length = (int) apply_filters( 'excerpt_length', (int) _x( '55', 'excerpt_length' ) );
         $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
-        $description    = wp_trim_words( $text, $excerpt_length, $excerpt_more );
+        $description    = wp_trim_words( str_replace( '<', ' <', $rendered ), $excerpt_length, $excerpt_more );
+        if ( ! $this->has_words( $description ) ) {
+            return $excerpt;
+        }
 
         // The feed puts the description in a CDATA section, which "]]>" in the page's text would end.
-        return $this->has_words( $description ) ? str_replace( ']]>', ']]&gt;', $description ) : $excerpt;
+        $description = str_replace( ']]>', ']]&gt;', ent2ncr( $description ) );
+        return '' === trim( $excerpt ) ? $description : $excerpt . ' ' . $description;
+    }
+
+    // The feed being made, named as do_feed() names it: "feed" or nothing in the address is the default feed.
+    private function feed_type() {
+        $feed = (string) get_query_var( 'feed' );
+        return ( '' === $feed || 'feed' === $feed ) ? get_default_feed() : $feed;
+    }
+
+    // Whether the feed has each item's full text: RSS 2.0, Atom and RDF do, unless the site sends summaries. RSS 0.92
+    // and feeds a plugin adds aren't known to.
+    private function is_full_text_feed() {
+        return ! get_option( 'rss_use_excerpt' ) && in_array( $this->feed_type(), array( 'rss2', 'atom', 'rdf' ), true );
+    }
+
+    // Whether a text has a shortcode registered on the site: the ones WordPress's excerpt leaves out.
+    private function has_shortcodes( $content ) {
+        return false !== strpos( (string) $content, '[' ) && 1 === preg_match( '/' . get_shortcode_regex() . '/', $content );
     }
 
     // Whether a text has a letter or a digit: a page-built page's excerpt can be just "&nbsp;" left between shortcodes.
+    // A text that isn't valid UTF-8 counts as having words, and is left as it is.
     private function has_words( $text ) {
-        return 1 === preg_match( '/[\p{L}\p{N}]/u', html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES, 'UTF-8' ) );
+        return 0 !== preg_match( '/[\p{L}\p{N}]/u', html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES, 'UTF-8' ) );
     }
 
     function add_internal_category_to_member_items($the_list, $type) {
