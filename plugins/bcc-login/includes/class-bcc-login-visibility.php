@@ -2395,6 +2395,13 @@ class BCC_Login_Visibility {
         $post_id = get_the_ID();
         if (!$post_id) return;
 
+        // A feed gets the page's address without a token. Whoever renders the shortcode gets a link that opens the
+        // page without a login, and a feed is rendered for whoever fetches it: one read with the feed key lists
+        // members' pages in full, and readers such as the widgets' newsfeed sync store what they fetch.
+        if ( is_feed() ) {
+            return get_permalink($post_id);
+        }
+
         // Generate token valid for 60 days
         $token = $this->bcc_make_magic_token($post_id, 60 * DAY_IN_SECONDS);
 
