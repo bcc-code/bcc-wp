@@ -1,6 +1,11 @@
 <?php
 
 class BCC_Login_Feed {
+    // The most items a feed gives at once when "max-results" asks for more. Each item can render its page (its full
+    // text for <content:encoded>), so an unlimited number let one request run until PHP's time limit. The widgets' sync
+    // asks for 50 at a time and pages with "page". A site can change it with the bcc_login_feed_max_results filter.
+    const MAX_RESULTS = 100;
+
     private BCC_Login_Settings $_settings;
     private BCC_Login_Client $_client;
 
@@ -48,10 +53,14 @@ class BCC_Login_Feed {
                 }
             }
 
-            // Check for the "max-results" parameter and modify the number of posts
+            // Check for the "max-results" parameter and modify the number of posts, up to MAX_RESULTS. A number below 1
+            // is left out: WordPress reads a negative one as its absolute value, which got past the limit.
             if ( isset( $_GET['max-results'] ) && is_numeric( $_GET['max-results'] ) ) {
                 $max_results = (int) $_GET['max-results'];
-                $query->set('posts_per_rss', $max_results);
+                if ( $max_results > 0 ) {
+                    $limit = max( 1, (int) apply_filters( 'bcc_login_feed_max_results', self::MAX_RESULTS ) );
+                    $query->set( 'posts_per_rss', min( $max_results, $limit ) );
+                }
             }
 
             // Check if the "page" parameter exists in the URL
