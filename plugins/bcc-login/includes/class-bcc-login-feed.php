@@ -129,10 +129,11 @@ class BCC_Login_Feed {
     //
     // In two steps, around the other the_excerpt_rss filters (add_image_to_rss, Yoast's RSS footer and TranslatePress,
     // all at 10):
-    // - At 9, before they add anything, an item whose excerpt has no words and that has no excerpt of its own gets its
-    //   page's text made, and a marker where the excerpt is. Not attachments: their text is their caption and
-    //   description. An item whose page has no text either gets no marker, so its description is as WordPress makes
-    //   it: Yoast's wpautop() would have left an empty paragraph where a marker was.
+    // - At 9, before they add anything, an item whose excerpt has no words and that has no excerpt of its own with words
+    //   gets its page's text made, and a marker in place of the excerpt (at most a "&nbsp;" left between shortcodes).
+    //   Not attachments: their text is their caption and description. An item whose page has no text either gets no
+    //   marker, so its description is as WordPress makes it: Yoast's wpautop() would have left an empty paragraph
+    //   where a marker was.
     // - At 20, the marker is replaced with the text, so the image and Yoast's footer stay around it, and
     //   TranslatePress, which translates the page's text as it renders (see page_text()), doesn't translate it again.
     //   If a filter in between dropped the marker, the description stays as WordPress made it.
@@ -143,7 +144,7 @@ class BCC_Login_Feed {
         if ( ! is_feed()
             || ! $post instanceof WP_Post
             || 'attachment' === $post->post_type
-            || '' !== trim( $post->post_excerpt )
+            || $this->has_words( $post->post_excerpt )
             || $this->has_words( $excerpt ) ) {
             return $excerpt;
         }
@@ -153,10 +154,10 @@ class BCC_Login_Feed {
             return $excerpt;
         }
 
-        // Core's ent2ncr() ran on the excerpt at priority 8, so it runs on the text too. The feed puts the description
-        // in a CDATA section, which "]]>" in the page's text would end.
-        $this->page_text_for = array( $post->ID, str_replace( ']]>', ']]&gt;', ent2ncr( $text ) ) );
-        return $excerpt . self::DESCRIPTION_MARKER;
+        // Core's ent2ncr() (at 8) and convert_chars() (at 10) run on the excerpt, so they run on the text too. The feed
+        // puts the description in a CDATA section, which "]]>" in the page's text would end.
+        $this->page_text_for = array( $post->ID, str_replace( ']]>', ']]&gt;', convert_chars( ent2ncr( $text ) ) ) );
+        return self::DESCRIPTION_MARKER;
     }
 
     function describe_from_page( $excerpt ) {
@@ -174,10 +175,15 @@ class BCC_Login_Feed {
     // The page renders as for <content:encoded>: get_the_content_feed() runs the_content, with bcc-login's block
     // visibility, then the_content_feed, where TranslatePress translates it. Left out of this render:
     // - the images' srcset and lazy loading, as wp_trim_excerpt() leaves them out: the tags are stripped, and in a feed
-    //   with the full text the page renders again for <content:encoded>;
+    //   with the full text the page renders again for <content:encoded>. The filter is put back as wp_trim_excerpt()
+    //   puts it back, so it then runs after the other the_content filters at its priority (12);
     // - Yoast's RSS footer, which Yoast adds to the content as well as to the excerpt: the excerpt has it already, and a
     //   page without text would get only the footer.
+    // Unlike wp_trim_excerpt(), this render runs the page's shortcodes and blocks. One that lists other posts and doesn't
+    // reset the post after it leaves the item on another post, and the rest of the item (its visibility and groups, its
+    // <content:encoded>) would be that post's: the item's post is put back.
     private function page_text() {
+        $item_post    = $GLOBALS['post'] ?? null;
         $no_footer    = function () {
             return false;
         };
@@ -193,26 +199,45 @@ class BCC_Login_Feed {
                 add_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
             }
             remove_filter( 'wpseo_include_rss_footer', $no_footer, PHP_INT_MAX );
+            if ( $item_post instanceof WP_Post && ( $GLOBALS['post'] ?? null ) !== $item_post ) {
+                $GLOBALS['post'] = $item_post;
+                setup_postdata( $item_post );
+            }
         }
 
         // What isn't prose goes, with its contents: styles and scripts (Flatsome's pages start with a style block),
         // forms (a contact form's labels and options), and players and embeds (a video's fallback link). A button
-        // outside a form stays: an accordion's question is one.
+        // outside a form stays: an accordion's question is one. An element can close itself (an icon's <svg/>), and
+        // can hold another of its kind (an <svg> in an <svg>): the innermost go first, until none are left. One that
+        // isn't closed stays, and its tags are stripped. A custom element such as <form-row> isn't one of these.
         $not_prose = 'style|script|noscript|template|form|select|textarea|video|audio|iframe|object|svg|canvas';
-        $html      = preg_replace( '@<(' . $not_prose . ')\b[^>]*>.*?</\1\s*>@si', ' ', $html );
+        $html      = preg_replace( '@<(?:' . $not_prose . ')(?![-\w])[^>]*/>@i', ' ', $html );
+        $element   = '@<(' . $not_prose . ')(?![-\w])[^>]*+>(?:[^<]++|<(?!/?\1(?![-\w])))*+</\1\s*>@i';
+        for ( $i = 0; null !== $html && $i < 10; $i++ ) {
+            $html = preg_replace( $element, ' ', $html, -1, $removed );
+            if ( 0 === $removed ) {
+                break;
+            }
+        }
         // A space before the tags of blocks and <br>, or words they separate run together ("MOSS<br>E-post" read
-        // "MOSSE-post"). None before inline tags: "<b>B</b>CC" stays "BCC".
+        // "MOSSE-post"), and before links, buttons, labels, fields and images (two buttons side by side read
+        // "PåmeldingProgram"). None before other inline tags: "<b>B</b>CC" stays "BCC".
         $blocks = 'br|hr|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|section|article|aside'
             . '|header|footer|nav|main|blockquote|figure|figcaption|pre|address|details|summary|fieldset|legend';
-        $html   = null === $html ? null : preg_replace( '@<(?=/?(?:' . $blocks . ')\b)@i', ' <', $html );
+        $html   = null === $html ? null : preg_replace(
+            '@<(?=(?:/?(?:' . $blocks . ')|a|button|label|input|img)(?![-\w]))@i',
+            ' <',
+            $html
+        );
         if ( null === $html ) {
             return '';
         }
 
-        // Addresses on their own aren't prose either, such as a link that shows its URL. A no-break space counts as a
-        // space: wp_trim_words() counts words between spaces, and text pasted from Word can have one between every word.
-        $text = preg_replace( '@\bhttps?://\S+@i', ' ', wp_strip_all_tags( $html ) );
-        $text = str_ireplace( array( '&nbsp;', '&#160;', '&#xa0;', "\u{a0}" ), ' ', (string) $text );
+        // A no-break space counts as a space: wp_trim_words() counts words between spaces, and text pasted from Word can
+        // have one between every word. Addresses on their own aren't prose, such as a link that shows its URL: they end
+        // at a space, so no-break spaces are made spaces first.
+        $text = str_ireplace( array( '&nbsp;', '&#160;', '&#xa0;', "\u{a0}" ), ' ', wp_strip_all_tags( $html ) );
+        $text = preg_replace( '@\bhttps?://\S+@i', ' ', $text );
 
         $excerpt_length = (int) apply_filters( 'excerpt_length', (int) _x( '55', 'excerpt_length' ) );
         $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
@@ -221,9 +246,10 @@ class BCC_Login_Feed {
         return $this->has_words( $text ) ? $text : '';
     }
 
-    // The feed being made, named as do_feed() names it: "feed" in the address is the default feed.
+    // The feed being made, named as do_feed() names it: without the underscores it can start with, and "feed" in the
+    // address is the default feed.
     private function feed_type() {
-        $feed = (string) get_query_var( 'feed' );
+        $feed = (string) preg_replace( '/^_+/', '', (string) get_query_var( 'feed' ) );
         return ( '' === $feed || 'feed' === $feed ) ? get_default_feed() : $feed;
     }
 
