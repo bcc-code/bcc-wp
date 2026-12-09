@@ -129,8 +129,9 @@ class BCC_Login_Feed {
     //
     // In two steps, around the other the_excerpt_rss filters (add_image_to_rss, Yoast's RSS footer and TranslatePress,
     // all at 10):
-    // - At 9, before they add anything, an item whose excerpt has no words and that has no excerpt of its own with words
-    //   gets its page's text made, and a marker in place of the excerpt (at most a "&nbsp;" left between shortcodes).
+    // - At 9, before they add anything, an item whose excerpt has no words and that has no excerpt of its own (one of
+    //   only spaces counts as none) gets its page's text made, and a marker in place of the excerpt (at most a "&nbsp;"
+    //   left between shortcodes).
     //   Not attachments: their text is their caption and description. An item whose page has no text either gets no
     //   marker, so its description is as WordPress makes it: Yoast's wpautop() would have left an empty paragraph
     //   where a marker was.
@@ -144,7 +145,7 @@ class BCC_Login_Feed {
         if ( ! is_feed()
             || ! $post instanceof WP_Post
             || 'attachment' === $post->post_type
-            || $this->has_words( $post->post_excerpt )
+            || ! $this->is_blank( $post->post_excerpt )
             || $this->has_words( $excerpt ) ) {
             return $excerpt;
         }
@@ -174,36 +175,94 @@ class BCC_Login_Feed {
     //
     // The page renders as for <content:encoded>: get_the_content_feed() runs the_content, with bcc-login's block
     // visibility, then the_content_feed, where TranslatePress translates it. Left out of this render:
-    // - the images' srcset and lazy loading, as wp_trim_excerpt() leaves them out: the tags are stripped, and in a feed
-    //   with the full text the page renders again for <content:encoded>. The filter is put back as wp_trim_excerpt()
-    //   puts it back, so it then runs after the other the_content filters at its priority (12);
+    // - what WordPress leaves out of excerpts: the images' srcset and lazy loading (the tags are stripped, and in a feed
+    //   with the full text the page renders again for <content:encoded>), and footnotes. wp_filter_content_tags is put
+    //   back as wp_trim_excerpt() puts it back, so it then runs after the other the_content filters at its priority (12);
     // - Yoast's RSS footer, which Yoast adds to the content as well as to the excerpt: the excerpt has it already, and a
-    //   page without text would get only the footer.
-    // Unlike wp_trim_excerpt(), this render runs the page's shortcodes and blocks. One that lists other posts and doesn't
-    // reset the post after it leaves the item on another post, and the rest of the item (its visibility and groups, its
-    // <content:encoded>) would be that post's: the item's post is put back.
+    //   page without text would get only the footer;
+    // - what bcc-image-ocr-with-openai adds to images in feeds: their caption and the text read from them.
+    //
+    // Unlike wp_trim_excerpt(), this render runs the page's shortcodes and blocks, which are written for the page's
+    // view. One that lists other posts and doesn't reset them after it leaves the item on another post or another
+    // query, and the rest of the item (its visibility and groups, its <content:encoded>) and of the feed would be
+    // theirs: the item's post and the feed's query are put back. What one prints is taken in, as it would show before
+    // the text, rather than land in the feed. One that fails leaves the item as WordPress made it, not the feed broken.
     private function page_text() {
-        $item_post    = $GLOBALS['post'] ?? null;
-        $no_footer    = function () {
-            return false;
-        };
+        $item_post  = $GLOBALS['post'] ?? null;
+        $item_query = $GLOBALS['wp_query'] ?? null;
+
+        $left_out = array(
+            array( 'wpseo_include_rss_footer', function () {
+                return false;
+            }, PHP_INT_MAX ),
+            array( 'the_content', function ( $content ) {
+                return function_exists( 'excerpt_remove_footnotes' ) ? excerpt_remove_footnotes( (string) $content ) : $content;
+            }, 0 ),
+            array( 'render_block_core/footnotes', function () {
+                return '';
+            }, PHP_INT_MAX ),
+        );
+        if ( function_exists( 'BCC_Image_OCR_With_OpenAI\get_settings' ) ) {
+            $ocr        = get_option( 'bcc_image_ocr_with_openai_settings' );
+            $left_out[] = array( 'pre_option_bcc_image_ocr_with_openai_settings', function () use ( $ocr ) {
+                return array_merge( is_array( $ocr ) ? $ocr : array(), array( 'enrich_feed_images' => 0 ) );
+            }, PHP_INT_MAX );
+        }
         $content_tags = has_filter( 'the_content', 'wp_filter_content_tags' );
-        add_filter( 'wpseo_include_rss_footer', $no_footer, PHP_INT_MAX );
         if ( false !== $content_tags ) {
             remove_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
         }
+        foreach ( $left_out as $filter ) {
+            add_filter( $filter[0], $filter[1], $filter[2] );
+        }
+
+        $running = $GLOBALS['wp_current_filter'] ?? array();
+        ob_start();
+        $buffer = ob_get_level();
         try {
             $html = get_the_content_feed( $this->feed_type() );
+        } catch ( Throwable $e ) {
+            // The filters it was thrown in are still listed as running: WordPress takes them off only when they end.
+            $GLOBALS['wp_current_filter'] = $running;
+            $html                         = null;
+            error_log( sprintf( 'bcc-login: no feed description from the page of post %d: %s', $item_post->ID ?? 0, $e->getMessage() ) );
         } finally {
+            // This buffer, and any a shortcode left open in it.
+            $printed = '';
+            while ( ob_get_level() >= $buffer ) {
+                $inner = ob_get_clean();
+                if ( false === $inner ) {
+                    break;
+                }
+                $printed = $inner . $printed;
+            }
+            foreach ( $left_out as $filter ) {
+                remove_filter( $filter[0], $filter[1], $filter[2] );
+            }
             if ( false !== $content_tags ) {
                 add_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
             }
-            remove_filter( 'wpseo_include_rss_footer', $no_footer, PHP_INT_MAX );
-            if ( $item_post instanceof WP_Post && ( $GLOBALS['post'] ?? null ) !== $item_post ) {
+            if ( $item_query instanceof WP_Query && ( $GLOBALS['wp_query'] ?? null ) !== $item_query ) {
+                $GLOBALS['wp_query'] = $item_query;
+            }
+            if ( $item_post instanceof WP_Post
+                && ( ( $GLOBALS['post'] ?? null ) !== $item_post || (int) ( $GLOBALS['id'] ?? 0 ) !== $item_post->ID ) ) {
                 $GLOBALS['post'] = $item_post;
                 setup_postdata( $item_post );
             }
         }
+        if ( null === $html ) {
+            return '';
+        }
+
+        // Emoji: the_content_feed made them images (wp_staticize_emoji), with the emoji as their alt text.
+        $html = preg_replace_callback(
+            '@<img\b[^>]*\bclass=(["\'])[^"\']*\bwp-smiley\b[^>]*>@i',
+            function ( $img ) {
+                return preg_match( '@\balt=(["\'])(.*?)\1@i', $img[0], $alt ) ? html_entity_decode( $alt[2], ENT_QUOTES, 'UTF-8' ) : ' ';
+            },
+            $printed . $html
+        );
 
         // What isn't prose goes, with its contents: styles and scripts (Flatsome's pages start with a style block),
         // forms (a contact form's labels and options), and players and embeds (a video's fallback link). A button
@@ -211,7 +270,7 @@ class BCC_Login_Feed {
         // can hold another of its kind (an <svg> in an <svg>): the innermost go first, until none are left. One that
         // isn't closed stays, and its tags are stripped. A custom element such as <form-row> isn't one of these.
         $not_prose = 'style|script|noscript|template|form|select|textarea|video|audio|iframe|object|svg|canvas';
-        $html      = preg_replace( '@<(?:' . $not_prose . ')(?![-\w])[^>]*/>@i', ' ', $html );
+        $html      = null === $html ? null : preg_replace( '@<(?:' . $not_prose . ')(?![-\w])[^>]*/>@i', ' ', $html );
         $element   = '@<(' . $not_prose . ')(?![-\w])[^>]*+>(?:[^<]++|<(?!/?\1(?![-\w])))*+</\1\s*>@i';
         for ( $i = 0; null !== $html && $i < 10; $i++ ) {
             $html = preg_replace( $element, ' ', $html, -1, $removed );
@@ -229,19 +288,19 @@ class BCC_Login_Feed {
             ' <',
             $html
         );
+        // A no-break space counts as a space: wp_trim_words() counts words between spaces, and text pasted from Word can
+        // have one between every word. Addresses on their own aren't prose, such as a link that shows its URL. They're
+        // taken out of the text between the tags, where they end at a space or a tag: no-break spaces are made spaces
+        // first, and a word right after the link's end stays.
+        $html = null === $html ? null : str_ireplace( array( '&nbsp;', '&#160;', '&#xa0;', "\u{a0}" ), ' ', $html );
+        $html = null === $html ? null : preg_replace( '@<[^>]*+>(*SKIP)(*FAIL)|\bhttps?://[^\s<]+@i', ' ', $html );
         if ( null === $html ) {
             return '';
         }
 
-        // A no-break space counts as a space: wp_trim_words() counts words between spaces, and text pasted from Word can
-        // have one between every word. Addresses on their own aren't prose, such as a link that shows its URL: they end
-        // at a space, so no-break spaces are made spaces first.
-        $text = str_ireplace( array( '&nbsp;', '&#160;', '&#xa0;', "\u{a0}" ), ' ', wp_strip_all_tags( $html ) );
-        $text = preg_replace( '@\bhttps?://\S+@i', ' ', $text );
-
         $excerpt_length = (int) apply_filters( 'excerpt_length', (int) _x( '55', 'excerpt_length' ) );
         $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
-        $text           = wp_trim_words( (string) $text, $excerpt_length, $excerpt_more );
+        $text           = wp_trim_words( wp_strip_all_tags( $html ), $excerpt_length, $excerpt_more );
 
         return $this->has_words( $text ) ? $text : '';
     }
@@ -251,6 +310,14 @@ class BCC_Login_Feed {
     private function feed_type() {
         $feed = (string) preg_replace( '/^_+/', '', (string) get_query_var( 'feed' ) );
         return ( '' === $feed || 'feed' === $feed ) ? get_default_feed() : $feed;
+    }
+
+    // Whether an excerpt written for a post shows nothing: once its tags are stripped, no characters but spaces (no-break
+    // ones too), and no image. One that isn't valid UTF-8 shows something, and is left as it is.
+    private function is_blank( $text ) {
+        $text = (string) $text;
+        return false === stripos( $text, '<img' )
+            && 0 === preg_match( '/[^\s\x{a0}]/u', html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES, 'UTF-8' ) );
     }
 
     // Whether a text has a letter or a digit: a page-built page's excerpt can be just "&nbsp;" left between shortcodes.
