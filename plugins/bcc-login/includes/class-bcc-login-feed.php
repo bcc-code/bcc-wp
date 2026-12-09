@@ -1,6 +1,13 @@
 <?php
 
 class BCC_Login_Feed {
+    // Where an item without a description gets the page's text: put in by mark_missing_description(), replaced by
+    // describe_from_page().
+    const DESCRIPTION_MARKER = '<!--bcc-login-description-->';
+
+    /** @var array|null The page's text for the marker in the item's excerpt: the post's ID and the text. */
+    private $page_text_for = null;
+
     private BCC_Login_Settings $_settings;
     private BCC_Login_Client $_client;
 
@@ -9,7 +16,8 @@ class BCC_Login_Feed {
         $this->_client = $client;
         add_action( 'pre_get_posts', array( $this, 'add_paging_support') );
         add_filter('the_excerpt_rss', array( $this, 'add_image_to_rss' ));
-        add_filter( 'the_excerpt_rss', array( $this, 'describe_page_built_items' ), 20 );
+        add_filter( 'the_excerpt_rss', array( $this, 'mark_missing_description' ), 9 );
+        add_filter( 'the_excerpt_rss', array( $this, 'describe_from_page' ), 20 );
         add_filter( 'the_category_rss', array( $this, 'add_internal_category_to_member_items'), 10, 2 ); 
         // Runs before the visibility filter (priority 10), so that filter decides on
         // the post types this feed lists rather than the post type named in its URL.
@@ -113,67 +121,110 @@ class BCC_Login_Feed {
         return $content;
     }
 
-    // A page built with a page builder (Flatsome's UX Builder on event.bcc.no) is shortcodes from start to end. Without
-    // an excerpt of its own, WordPress makes the feed's <description> from the text with the shortcodes taken out
-    // (wp_trim_excerpt), and nothing is left: every such page had an empty description, so the widgets' search showed
-    // its address instead. The description is then made from the page as <content:encoded> has it, shortened as
-    // WordPress shortens excerpts.
+    // A page built with a page builder (Flatsome's UX Builder on event.bcc.no), or with blocks WordPress leaves out of
+    // excerpts, has no text of its own for an excerpt. Without one written for it, WordPress makes the feed's
+    // <description> from the post's text with the shortcodes and those blocks taken out (wp_trim_excerpt), and nothing
+    // is left: such pages had an empty description, so the widgets' search showed their address instead. The
+    // description is then made from the page as it renders, shortened as WordPress shortens excerpts.
     //
-    // Only when all of these hold, so every other item's description stays as it was:
-    // - the post has no excerpt of its own (one that is only an image stays as its author wrote it);
-    // - the feed has the full text. The page renders as for <content:encoded> (get_the_content_feed(): the_content with
-    //   bcc-login's block visibility, then the_content_feed, where TranslatePress translates it), so the description
-    //   shows nothing the item doesn't already. A feed set to summaries (rss_use_excerpt) has no <content:encoded> and
-    //   keeps WordPress's excerpt;
-    // - the content has shortcodes, which is what WordPress's excerpt leaves out. A post that is only images, or whose
-    //   text a plugin adds as it renders, keeps its empty description;
-    // - the description WordPress made has no words.
+    // In two steps, around the other the_excerpt_rss filters (add_image_to_rss, Yoast's RSS footer and TranslatePress,
+    // all at 10):
+    // - At 9, before they add anything, an item whose excerpt has no words and that has no excerpt of its own gets its
+    //   page's text made, and a marker where the excerpt is. Not attachments: their text is their caption and
+    //   description. An item whose page has no text either gets no marker, so its description is as WordPress makes
+    //   it: Yoast's wpautop() would have left an empty paragraph where a marker was.
+    // - At 20, the marker is replaced with the text, so the image and Yoast's footer stay around it, and
+    //   TranslatePress, which translates the page's text as it renders (see page_text()), doesn't translate it again.
+    //   If a filter in between dropped the marker, the description stays as WordPress made it.
     //
-    // It runs after the other the_excerpt_rss filters (add_image_to_rss and TranslatePress, both at 10) and adds the
-    // text after what they made: the image stays, and TranslatePress doesn't translate the text a second time. Core's
-    // ent2ncr() (priority 8) has run by then, so it's applied here. Such a page renders twice: here and for
-    // <content:encoded>.
-    function describe_page_built_items( $excerpt ) {
+    // A feed set to summaries (rss_use_excerpt) gets it too: WordPress shows any other post's first words there.
+    function mark_missing_description( $excerpt ) {
         $post = get_post();
-        if ( ! $post instanceof WP_Post
+        if ( ! is_feed()
+            || ! $post instanceof WP_Post
+            || 'attachment' === $post->post_type
             || '' !== trim( $post->post_excerpt )
-            || ! $this->is_full_text_feed()
-            || ! $this->has_shortcodes( $post->post_content )
             || $this->has_words( $excerpt ) ) {
             return $excerpt;
         }
 
-        // Every tag becomes a space first, or words a <br> or a block edge separated run together ("MOSS<br>E-post"
-        // read "MOSSE-post"). wp_trim_words() then strips the tags, and <style> and <script> with their contents
-        // (Flatsome's pages start with a style block).
-        $rendered       = get_the_content_feed( $this->feed_type() );
-        $excerpt_length = (int) apply_filters( 'excerpt_length', (int) _x( '55', 'excerpt_length' ) );
-        $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
-        $description    = wp_trim_words( str_replace( '<', ' <', $rendered ), $excerpt_length, $excerpt_more );
-        if ( ! $this->has_words( $description ) ) {
+        $text = $this->page_text();
+        if ( '' === $text ) {
             return $excerpt;
         }
 
-        // The feed puts the description in a CDATA section, which "]]>" in the page's text would end.
-        $description = str_replace( ']]>', ']]&gt;', ent2ncr( $description ) );
-        return '' === trim( $excerpt ) ? $description : $excerpt . ' ' . $description;
+        // Core's ent2ncr() ran on the excerpt at priority 8, so it runs on the text too. The feed puts the description
+        // in a CDATA section, which "]]>" in the page's text would end.
+        $this->page_text_for = array( $post->ID, str_replace( ']]>', ']]&gt;', ent2ncr( $text ) ) );
+        return $excerpt . self::DESCRIPTION_MARKER;
     }
 
-    // The feed being made, named as do_feed() names it: "feed" or nothing in the address is the default feed.
+    function describe_from_page( $excerpt ) {
+        $for                 = $this->page_text_for;
+        $this->page_text_for = null;
+        if ( null === $for || false === strpos( $excerpt, self::DESCRIPTION_MARKER ) ) {
+            return $excerpt;
+        }
+
+        return str_replace( self::DESCRIPTION_MARKER, get_the_ID() === $for[0] ? $for[1] : '', $excerpt );
+    }
+
+    // The start of the item's page as text, shortened as WordPress shortens excerpts, or '' when it has no words.
+    //
+    // The page renders as for <content:encoded>: get_the_content_feed() runs the_content, with bcc-login's block
+    // visibility, then the_content_feed, where TranslatePress translates it. Left out of this render:
+    // - the images' srcset and lazy loading, as wp_trim_excerpt() leaves them out: the tags are stripped, and in a feed
+    //   with the full text the page renders again for <content:encoded>;
+    // - Yoast's RSS footer, which Yoast adds to the content as well as to the excerpt: the excerpt has it already, and a
+    //   page without text would get only the footer.
+    private function page_text() {
+        $no_footer    = function () {
+            return false;
+        };
+        $content_tags = has_filter( 'the_content', 'wp_filter_content_tags' );
+        add_filter( 'wpseo_include_rss_footer', $no_footer, PHP_INT_MAX );
+        if ( false !== $content_tags ) {
+            remove_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
+        }
+        try {
+            $html = get_the_content_feed( $this->feed_type() );
+        } finally {
+            if ( false !== $content_tags ) {
+                add_filter( 'the_content', 'wp_filter_content_tags', $content_tags );
+            }
+            remove_filter( 'wpseo_include_rss_footer', $no_footer, PHP_INT_MAX );
+        }
+
+        // What isn't prose goes, with its contents: styles and scripts (Flatsome's pages start with a style block),
+        // forms (a contact form's labels and options), and players and embeds (a video's fallback link). A button
+        // outside a form stays: an accordion's question is one.
+        $not_prose = 'style|script|noscript|template|form|select|textarea|video|audio|iframe|object|svg|canvas';
+        $html      = preg_replace( '@<(' . $not_prose . ')\b[^>]*>.*?</\1\s*>@si', ' ', $html );
+        // A space before the tags of blocks and <br>, or words they separate run together ("MOSS<br>E-post" read
+        // "MOSSE-post"). None before inline tags: "<b>B</b>CC" stays "BCC".
+        $blocks = 'br|hr|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|section|article|aside'
+            . '|header|footer|nav|main|blockquote|figure|figcaption|pre|address|details|summary|fieldset|legend';
+        $html   = null === $html ? null : preg_replace( '@<(?=/?(?:' . $blocks . ')\b)@i', ' <', $html );
+        if ( null === $html ) {
+            return '';
+        }
+
+        // Addresses on their own aren't prose either, such as a link that shows its URL. A no-break space counts as a
+        // space: wp_trim_words() counts words between spaces, and text pasted from Word can have one between every word.
+        $text = preg_replace( '@\bhttps?://\S+@i', ' ', wp_strip_all_tags( $html ) );
+        $text = str_ireplace( array( '&nbsp;', '&#160;', '&#xa0;', "\u{a0}" ), ' ', (string) $text );
+
+        $excerpt_length = (int) apply_filters( 'excerpt_length', (int) _x( '55', 'excerpt_length' ) );
+        $excerpt_more   = apply_filters( 'excerpt_more', ' [&hellip;]' );
+        $text           = wp_trim_words( (string) $text, $excerpt_length, $excerpt_more );
+
+        return $this->has_words( $text ) ? $text : '';
+    }
+
+    // The feed being made, named as do_feed() names it: "feed" in the address is the default feed.
     private function feed_type() {
         $feed = (string) get_query_var( 'feed' );
         return ( '' === $feed || 'feed' === $feed ) ? get_default_feed() : $feed;
-    }
-
-    // Whether the feed has each item's full text: RSS 2.0, Atom and RDF do, unless the site sends summaries. RSS 0.92
-    // and feeds a plugin adds aren't known to.
-    private function is_full_text_feed() {
-        return ! get_option( 'rss_use_excerpt' ) && in_array( $this->feed_type(), array( 'rss2', 'atom', 'rdf' ), true );
-    }
-
-    // Whether a text has a shortcode registered on the site: the ones WordPress's excerpt leaves out.
-    private function has_shortcodes( $content ) {
-        return false !== strpos( (string) $content, '[' ) && 1 === preg_match( '/' . get_shortcode_regex() . '/', $content );
     }
 
     // Whether a text has a letter or a digit: a page-built page's excerpt can be just "&nbsp;" left between shortcodes.
