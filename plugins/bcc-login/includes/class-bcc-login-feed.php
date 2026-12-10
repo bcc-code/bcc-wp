@@ -28,10 +28,10 @@ class BCC_Login_Feed {
         // Only target feed queries
         if ( $query->is_feed()) {
 
-            // Check for the "updated-min" parameter and modify the query
-            if ( isset( $_GET['updated-min'] ) ) {
-                $updated_min = sanitize_text_field( $_GET['updated-min'] );
-
+            // Check for the "updated-min" parameter and modify the query. An empty one is left out: DateTime reads ''
+            // as now, which gave an empty feed.
+            $updated_min = isset( $_GET['updated-min'] ) ? sanitize_text_field( $_GET['updated-min'] ) : '';
+            if ( '' !== $updated_min ) {
                 // Parse RFC3339 date-time and convert to GMT
                 try {
                     $date = new DateTime( $updated_min );
@@ -53,26 +53,37 @@ class BCC_Login_Feed {
                 }
             }
 
-            // Check for the "max-results" parameter and modify the number of posts, up to MAX_RESULTS. A number below 1
-            // is left out: WordPress reads a negative one as its absolute value, which got past the limit.
+            // Check for the "max-results" parameter and modify the number of posts, up to max_results(). A number
+            // below 1 is left out: WordPress reads a negative one as its absolute value, which got past the limit.
             if ( isset( $_GET['max-results'] ) && is_numeric( $_GET['max-results'] ) ) {
                 $max_results = (int) $_GET['max-results'];
                 if ( $max_results > 0 ) {
-                    $limit = max( 1, (int) apply_filters( 'bcc_login_feed_max_results', self::MAX_RESULTS ) );
-                    $query->set( 'posts_per_rss', min( $max_results, $limit ) );
+                    $query->set( 'posts_per_rss', min( $max_results, $this->max_results() ) );
                 }
             }
 
-            // Check if the "page" parameter exists in the URL
+            // Check if the "page" parameter exists in the URL. A number below 1 is left out, for the same reason.
             if ( isset( $_GET['page'] ) && is_numeric( $_GET['page'] ) ) {
                 $page = (int) $_GET['page'];
-                
-                // Set the 'paged' parameter to the value of the 'page' parameter
-                $query->set( 'paged', $page );
+                if ( $page > 0 ) {
+                    // Set the 'paged' parameter to the value of the 'page' parameter
+                    $query->set( 'paged', $page );
+                }
             }
         }
     }
-    
+
+    // The most items "max-results" can ask for: MAX_RESULTS, or a positive number from the bcc_login_feed_max_results
+    // filter (anything else, like -1 or a callback without a return, keeps MAX_RESULTS). Never below the site's own
+    // "Syndication feeds show the most recent" setting, so asking for a number never gives fewer items than asking
+    // for none.
+    private function max_results() {
+        $limit = (int) apply_filters( 'bcc_login_feed_max_results', self::MAX_RESULTS );
+        if ( $limit < 1 ) {
+            $limit = self::MAX_RESULTS;
+        }
+        return max( $limit, (int) get_option( 'posts_per_rss' ) );
+    }
 
     function add_custom_bcc_namespace() {
         echo 'xmlns:bcc="https://developer.bcc.no/bcc-widgets/integration/news" ';
