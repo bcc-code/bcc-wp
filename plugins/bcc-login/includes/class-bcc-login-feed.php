@@ -3,7 +3,9 @@
 class BCC_Login_Feed {
     // The most items a feed gives at once when "max-results" asks for more. Each item can render its page (its full
     // text for <content:encoded>), so an unlimited number let one request run until PHP's time limit. The widgets' sync
-    // asks for 50 at a time and pages with "page". A site can change it with the bcc_login_feed_max_results filter.
+    // asks for 50 at a time and pages with "page". A site can change it with the bcc_login_feed_max_results filter,
+    // which takes a positive number: -1 does not mean "no limit" here, it keeps MAX_RESULTS, as does any value below 1.
+    // The limit is never below the site's own feed setting (see max_results()).
     const MAX_RESULTS = 100;
 
     private BCC_Login_Settings $_settings;
@@ -62,7 +64,8 @@ class BCC_Login_Feed {
                 }
             }
 
-            // Check if the "page" parameter exists in the URL. A number below 1 is left out, for the same reason.
+            // Check if the "page" parameter exists in the URL. A number below 1 is left out: WordPress reads a negative
+            // "paged" as its absolute value, so -3 gave page 3.
             if ( isset( $_GET['page'] ) && is_numeric( $_GET['page'] ) ) {
                 $page = (int) $_GET['page'];
                 if ( $page > 0 ) {
