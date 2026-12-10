@@ -1,6 +1,13 @@
 <?php
 
 class BCC_Login_Feed {
+    // The most items a feed gives at once when "max-results" asks for more. Each item can render its page (its full
+    // text for <content:encoded>), so an unlimited number let one request run until PHP's time limit. The widgets' sync
+    // asks for 50 at a time and pages with "page". A site can change it with the bcc_login_feed_max_results filter,
+    // which takes a positive number: -1 does not mean "no limit" here, it keeps MAX_RESULTS, as does any value below 1.
+    // The limit is never below the number the feed gives without "max-results" (see max_results()).
+    const MAX_RESULTS = 100;
+
     private BCC_Login_Settings $_settings;
     private BCC_Login_Client $_client;
 
@@ -23,10 +30,10 @@ class BCC_Login_Feed {
         // Only target feed queries
         if ( $query->is_feed()) {
 
-            // Check for the "updated-min" parameter and modify the query
-            if ( isset( $_GET['updated-min'] ) ) {
-                $updated_min = sanitize_text_field( $_GET['updated-min'] );
-
+            // Check for the "updated-min" parameter and modify the query. An empty one is left out: DateTime reads ''
+            // as now, which gave an empty feed.
+            $updated_min = isset( $_GET['updated-min'] ) ? sanitize_text_field( $_GET['updated-min'] ) : '';
+            if ( '' !== $updated_min ) {
                 // Parse RFC3339 date-time and convert to GMT
                 try {
                     $date = new DateTime( $updated_min );
@@ -48,22 +55,42 @@ class BCC_Login_Feed {
                 }
             }
 
-            // Check for the "max-results" parameter and modify the number of posts
+            // Check for the "max-results" parameter and modify the number of posts, up to max_results(). A number
+            // below 1 is left out: WordPress reads a negative one as its absolute value, which got past the limit.
             if ( isset( $_GET['max-results'] ) && is_numeric( $_GET['max-results'] ) ) {
                 $max_results = (int) $_GET['max-results'];
-                $query->set('posts_per_rss', $max_results);
+                if ( $max_results > 0 ) {
+                    $query->set( 'posts_per_rss', min( $max_results, $this->max_results( $query ) ) );
+                }
             }
 
-            // Check if the "page" parameter exists in the URL
+            // Check if the "page" parameter exists in the URL. A number below 1 is left out: WordPress reads a negative
+            // "paged" as its absolute value, so -3 gave page 3.
             if ( isset( $_GET['page'] ) && is_numeric( $_GET['page'] ) ) {
                 $page = (int) $_GET['page'];
-                
-                // Set the 'paged' parameter to the value of the 'page' parameter
-                $query->set( 'paged', $page );
+                if ( $page > 0 ) {
+                    // Set the 'paged' parameter to the value of the 'page' parameter
+                    $query->set( 'paged', $page );
+                }
             }
         }
     }
-    
+
+    // The most items "max-results" can ask for: MAX_RESULTS, or a positive number from the bcc_login_feed_max_results
+    // filter (anything else, like -1 or a callback without a return, keeps MAX_RESULTS). Never below the number the
+    // feed gives without "max-results": the query's own page size (the attachments feed sets 50), else the site's
+    // "Syndication feeds show the most recent" setting. So asking for more items never gives fewer than asking for none.
+    private function max_results( $query ) {
+        $limit = (int) apply_filters( 'bcc_login_feed_max_results', self::MAX_RESULTS );
+        if ( $limit < 1 ) {
+            $limit = self::MAX_RESULTS;
+        }
+        $without = (int) $query->get( 'posts_per_rss' );
+        if ( $without < 1 ) {
+            $without = (int) get_option( 'posts_per_rss' );
+        }
+        return max( $limit, $without );
+    }
 
     function add_custom_bcc_namespace() {
         echo 'xmlns:bcc="https://developer.bcc.no/bcc-widgets/integration/news" ';
