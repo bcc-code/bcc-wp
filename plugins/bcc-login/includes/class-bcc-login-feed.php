@@ -5,7 +5,7 @@ class BCC_Login_Feed {
     // text for <content:encoded>), so an unlimited number let one request run until PHP's time limit. The widgets' sync
     // asks for 50 at a time and pages with "page". A site can change it with the bcc_login_feed_max_results filter,
     // which takes a positive number: -1 does not mean "no limit" here, it keeps MAX_RESULTS, as does any value below 1.
-    // The limit is never below the site's own feed setting (see max_results()).
+    // The limit is never below the number the feed gives without "max-results" (see max_results()).
     const MAX_RESULTS = 100;
 
     private BCC_Login_Settings $_settings;
@@ -60,7 +60,7 @@ class BCC_Login_Feed {
             if ( isset( $_GET['max-results'] ) && is_numeric( $_GET['max-results'] ) ) {
                 $max_results = (int) $_GET['max-results'];
                 if ( $max_results > 0 ) {
-                    $query->set( 'posts_per_rss', min( $max_results, $this->max_results() ) );
+                    $query->set( 'posts_per_rss', min( $max_results, $this->max_results( $query ) ) );
                 }
             }
 
@@ -77,15 +77,19 @@ class BCC_Login_Feed {
     }
 
     // The most items "max-results" can ask for: MAX_RESULTS, or a positive number from the bcc_login_feed_max_results
-    // filter (anything else, like -1 or a callback without a return, keeps MAX_RESULTS). Never below the site's own
-    // "Syndication feeds show the most recent" setting, so asking for a number never gives fewer items than asking
-    // for none.
-    private function max_results() {
+    // filter (anything else, like -1 or a callback without a return, keeps MAX_RESULTS). Never below the number the
+    // feed gives without "max-results": the query's own page size (the attachments feed sets 50), else the site's
+    // "Syndication feeds show the most recent" setting. So asking for more items never gives fewer than asking for none.
+    private function max_results( $query ) {
         $limit = (int) apply_filters( 'bcc_login_feed_max_results', self::MAX_RESULTS );
         if ( $limit < 1 ) {
             $limit = self::MAX_RESULTS;
         }
-        return max( $limit, (int) get_option( 'posts_per_rss' ) );
+        $without = (int) $query->get( 'posts_per_rss' );
+        if ( $without < 1 ) {
+            $without = (int) get_option( 'posts_per_rss' );
+        }
+        return max( $limit, $without );
     }
 
     function add_custom_bcc_namespace() {
