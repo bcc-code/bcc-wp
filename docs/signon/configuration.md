@@ -45,6 +45,8 @@ Which bar the plugin adds to the top of every page. The value in brackets is the
 - **BCC topbar** (`1`, the default) - the bar with the tools, the BCC search and the profile. It shows to signed-in users only.
 - **BCC topbar v2** (`2`) - the new bar, with the site's own menu and the page's languages (WPML or Polylang) around the tools, the BCC search and the profile. It shows to every visitor: signed-in members also get the BCC search, their tools and their profile, and other visitors a search of this site and a sign-in button.
 
+Both bars are in the page's language: their texts, the BCC search, its AI answer and the banner under the bar. The plugin takes it from the site's `get_culture()`, then WPML or Polylang, then the site's locale. In a language the widgets have no texts for (they have Norwegian, English, German, French, Dutch, Finnish and Spanish), a member gets the bar in the language of their BCC profile.
+
 With **BCC topbar v2** chosen, four more settings appear:
 
 - **Menu** - the menu in the bar, picked from the site's menus. Until you pick one, the site's main menu is chosen: a theme location called `primary`, `main`, `header` or `menu-1` (and a few like them), or else a menu called or slugged `main-menu`, `main`, `hovedmeny` or `primary`, or else the first theme location with a menu, or else the site's only menu. **No menu in the bar** leaves the bar without one, for a site with a drawer only.
