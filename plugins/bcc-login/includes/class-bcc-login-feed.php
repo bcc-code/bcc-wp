@@ -31,18 +31,24 @@ class BCC_Login_Feed {
         if ( $query->is_feed()) {
 
             // Check for the "updated-min" parameter and modify the query. An empty one is left out: DateTime reads ''
-            // as now, which gave an empty feed. A list (updated-min[]=...) is refused rather than left out: it isn't a
-            // date, though sanitize_text_field() makes it ''.
+            // as now, which gave an empty feed. A value that isn't a date, or a list (updated-min[]=..., which
+            // sanitize_text_field() makes ''), is left out too, so the feed gives every item: that misses nothing for a
+            // sync, where refusing the request would make it get none. A response header says it was left out.
             if ( isset( $_GET['updated-min'] ) && ! is_string( $_GET['updated-min'] ) ) {
-                $this->refuse_updated_min();
+                $this->updated_min_ignored( $query );
             }
             $updated_min = isset( $_GET['updated-min'] ) ? sanitize_text_field( $_GET['updated-min'] ) : '';
             if ( '' !== $updated_min ) {
-                // PHP reads a "+" in a query string as a space, so an offset whose "+" wasn't sent as %2B arrives as
-                // "2026-06-01T02:00:00 02:00", which DateTime can't read, and "2026-06-01T02:00:00 0200" it reads as the
-                // year 0200. A space between a time and an offset (hours 00 to 14) is put back as "+". A year after a
-                // time, as in "Mon Jun 1 00:00:00 2026", stays.
-                $updated_min = preg_replace( '/(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?) ((?:0\d|1[0-4])(?::?[0-5]\d)?)$/', '$1+$2', $updated_min );
+                // PHP reads a "+" in a query string as a space, so in an RFC 3339 or RFC 2822 date whose "+" wasn't
+                // sent as %2B the offset arrives after a space: "2026-06-01T02:00:00 02:00", which DateTime can't read,
+                // or "2026-06-01T02:00:00 0200", which it reads as the year 0200. Only in those two formats, and only
+                // when the offset (hours 00 to 14) ends the value, is the space put back as "+". Anything else, such as
+                // a year after the time in "Mon Jun 1 00:00:00 2026", is read as before.
+                $updated_min = preg_replace(
+                    '/^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?|(?:[A-Za-z]{3}, )?\d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}(?::\d{2})?) ((?:0\d|1[0-4])(?::?[0-5]\d)?)$/',
+                    '$1+$2',
+                    $updated_min
+                );
 
                 // Parse RFC3339 date-time and convert to GMT
                 try {
@@ -63,7 +69,7 @@ class BCC_Login_Feed {
                         ),
                     ));
                 } else {
-                    $this->refuse_updated_min();
+                    $this->updated_min_ignored( $query );
                 }
             }
 
@@ -104,14 +110,13 @@ class BCC_Login_Feed {
         return max( $limit, $without );
     }
 
-    // Answers 400 Bad Request to an "updated-min" that isn't a date. Leaving the filter out gave the whole feed, as if
-    // every item had changed since then, and the caller couldn't tell.
-    private function refuse_updated_min() {
-        wp_die(
-            __( 'updated-min must be a date, such as 2026-06-01 or 2026-06-01T12:00:00Z.', 'bcc-login' ),
-            __( 'Bad Request', 'bcc-login' ),
-            array( 'response' => 400 )
-        );
+    // Tells the caller that "updated-min" wasn't a date and was left out, so the feed gives every item, as if all had
+    // changed since then. Only for the feed's own query (not a feed query that a page runs), and only before anything
+    // has been sent.
+    private function updated_min_ignored( $query ) {
+        if ( $query->is_main_query() && ! headers_sent() ) {
+            header( 'X-BCC-Feed-Warning: updated-min is not a date and was ignored' );
+        }
     }
 
     function add_custom_bcc_namespace() {
