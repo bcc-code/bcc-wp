@@ -52,6 +52,14 @@ class BCC_Login_Feed {
                             'inclusive' => true,
                         ),
                     ));
+                } else {
+                    // A date that can't be parsed is refused. Leaving the filter out gave the whole feed, as if every
+                    // item had changed since then, and the caller couldn't tell.
+                    wp_die(
+                        __( 'updated-min must be a date, such as 2026-06-01 or 2026-06-01T12:00:00Z.', 'bcc-login' ),
+                        __( 'Bad Request', 'bcc-login' ),
+                        array( 'response' => 400 )
+                    );
                 }
             }
 
