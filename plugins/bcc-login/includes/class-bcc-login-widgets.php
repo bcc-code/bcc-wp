@@ -48,11 +48,12 @@ class BCC_Login_Widgets {
         }
 
         if ( $this->should_show_topbar() ) {
-            // In the page's language, as the v2 is: its texts, its search and its banner. Without one the widgets
-            // have texts for, the member's profile language.
-            echo '<script id="script-bcc-topbar" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-language="' . esc_attr( $this->get_page_language( true ) ) . '" data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" src="'.$this->settings->widgets_base_url.'/widgets/TopbarJs" defer></script>' . PHP_EOL;
+            // In the page's language, as [bcc-ask-ai] is: its texts, its search and its banner. Without one the
+            // widgets have texts for, the member's profile language. Not the site's locale, as the v2 takes for its
+            // visitors: this bar is only for members, who have a profile language.
+            echo '<script id="script-bcc-topbar" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-language="' . esc_attr( $this->get_page_language() ) . '" data-authentication-type="WebApp" data-authentication-location="' . esc_url( site_url( '?bcc-login=access-token' ) ) . '" src="' . esc_url( $this->settings->widgets_base_url . '/widgets/TopbarJs' ) . '" defer></script>' . PHP_EOL;
         } else if ( $this->should_load_analytics() ) {
-            echo '<script id="script-bcc-analytics" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" src="'.$this->settings->widgets_base_url.'/widgets/AnalyticsJs" defer></script>' . PHP_EOL;
+            echo '<script id="script-bcc-analytics" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-authentication-type="WebApp" data-authentication-location="' . esc_url( site_url( '?bcc-login=access-token' ) ) . '" src="' . esc_url( $this->settings->widgets_base_url . '/widgets/AnalyticsJs' ) . '" defer></script>' . PHP_EOL;
         }
     }
 
@@ -216,7 +217,7 @@ class BCC_Login_Widgets {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
             // Without a language here or one of the page's that the widgets have texts for, the widget uses the
-            // language of the member's BCC profile, as the topbar does.
+            // language of the member's BCC profile, as the first topbar does (the v2 takes the site's locale first).
             $language = $attributes['language'] ?? '';
             if ( $language === '' ) {
                 $language = $this->get_page_language();
