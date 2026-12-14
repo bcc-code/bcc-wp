@@ -31,9 +31,19 @@ class BCC_Login_Feed {
         if ( $query->is_feed()) {
 
             // Check for the "updated-min" parameter and modify the query. An empty one is left out: DateTime reads ''
-            // as now, which gave an empty feed.
+            // as now, which gave an empty feed. A list (updated-min[]=...) is refused rather than left out: it isn't a
+            // date, though sanitize_text_field() makes it ''.
+            if ( isset( $_GET['updated-min'] ) && ! is_string( $_GET['updated-min'] ) ) {
+                $this->refuse_updated_min();
+            }
             $updated_min = isset( $_GET['updated-min'] ) ? sanitize_text_field( $_GET['updated-min'] ) : '';
             if ( '' !== $updated_min ) {
+                // PHP reads a "+" in a query string as a space, so an offset whose "+" wasn't sent as %2B arrives as
+                // "2026-06-01T02:00:00 02:00", which DateTime can't read, and "2026-06-01T02:00:00 0200" it reads as the
+                // year 0200. A space between a time and an offset (hours 00 to 14) is put back as "+". A year after a
+                // time, as in "Mon Jun 1 00:00:00 2026", stays.
+                $updated_min = preg_replace( '/(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?) ((?:0\d|1[0-4])(?::?[0-5]\d)?)$/', '$1+$2', $updated_min );
+
                 // Parse RFC3339 date-time and convert to GMT
                 try {
                     $date = new DateTime( $updated_min );
@@ -53,13 +63,7 @@ class BCC_Login_Feed {
                         ),
                     ));
                 } else {
-                    // A date that can't be parsed is refused. Leaving the filter out gave the whole feed, as if every
-                    // item had changed since then, and the caller couldn't tell.
-                    wp_die(
-                        __( 'updated-min must be a date, such as 2026-06-01 or 2026-06-01T12:00:00Z.', 'bcc-login' ),
-                        __( 'Bad Request', 'bcc-login' ),
-                        array( 'response' => 400 )
-                    );
+                    $this->refuse_updated_min();
                 }
             }
 
@@ -98,6 +102,16 @@ class BCC_Login_Feed {
             $without = (int) get_option( 'posts_per_rss' );
         }
         return max( $limit, $without );
+    }
+
+    // Answers 400 Bad Request to an "updated-min" that isn't a date. Leaving the filter out gave the whole feed, as if
+    // every item had changed since then, and the caller couldn't tell.
+    private function refuse_updated_min() {
+        wp_die(
+            __( 'updated-min must be a date, such as 2026-06-01 or 2026-06-01T12:00:00Z.', 'bcc-login' ),
+            __( 'Bad Request', 'bcc-login' ),
+            array( 'response' => 400 )
+        );
     }
 
     function add_custom_bcc_namespace() {
