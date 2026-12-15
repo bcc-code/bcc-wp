@@ -3,7 +3,7 @@
  * Plugin Name: BCC – Attachments RSS Feed
  * Description: Registers a paginated RSS2 feed for media attachments at /feed/attachments. Each item maps the attachment's alt text + caption to the <description> and the attachment's description (post_content) + searchwp_content meta to <content:encoded>. Only attachments that have at least one of those fields are included.
  * Author: BCC IT
- * Version: 1.0.9
+ * Version: 1.0.10
  */
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
@@ -16,7 +16,7 @@ class BCC_Attachments_RSS_Feed {
 	 * The plugin instance.
 	 */
 	private static $instance = null;
-	private $plugin_version = "1.0.9";
+	private $plugin_version = "1.0.10";
 	private $plugin;
 	private $plugin_slug;
 	private $plugin_name = "BCC – Attachments RSS Feed";
@@ -173,13 +173,13 @@ class BCC_Attachments_RSS_Feed {
 
 	<?php
 		$total_pages = (int) $query->max_num_pages;
-		$self_link   = get_feed_link( self::FEED_SLUG );
+		$page_link   = $this->page_link_base();
 
 		if ( $paged > 1 ) {
-			echo "\t" . '<atom:link rel="previous" href="' . esc_url( add_query_arg( 'paged', $paged - 1, $self_link ) ) . '" />' . "\n";
+			echo "\t" . '<atom:link rel="previous" href="' . esc_url( add_query_arg( 'paged', $paged - 1, $page_link ) ) . '" />' . "\n";
 		}
 		if ( $paged < $total_pages ) {
-			echo "\t" . '<atom:link rel="next" href="' . esc_url( add_query_arg( 'paged', $paged + 1, $self_link ) ) . '" />' . "\n";
+			echo "\t" . '<atom:link rel="next" href="' . esc_url( add_query_arg( 'paged', $paged + 1, $page_link ) ) . '" />' . "\n";
 		}
 
 		do_action( 'rss2_head' );
@@ -236,6 +236,33 @@ class BCC_Attachments_RSS_Feed {
 	</rss>
 
 	<?php
+	}
+
+	/**
+	 * The feed's address for its next and previous links, with the request's
+	 * parameters that BCC Login applies to this feed's query: the page size
+	 * (max-results), the updated-min filter and the feed key (id), which lists
+	 * attachments that aren't public. A reader that follows the links then gets
+	 * pages of the same size, filter and audience; otherwise from page 2 on it
+	 * would get items skipped or repeated, and only public ones.
+	 *
+	 * Not "page": BCC Login reads it in place of "paged", so a link that kept it
+	 * would point at the same page again.
+	 *
+	 * @return string
+	 */
+	private function page_link_base() {
+		$args = array();
+
+		foreach ( array( 'max-results', 'updated-min', 'id' ) as $name ) {
+			if ( isset( $_GET[ $name ] ) && is_string( $_GET[ $name ] ) ) {
+				// add_query_arg() doesn't encode values: a "+" in updated-min's
+				// time zone would be read back as a space.
+				$args[ $name ] = rawurlencode( wp_unslash( $_GET[ $name ] ) );
+			}
+		}
+
+		return add_query_arg( $args, get_feed_link( self::FEED_SLUG ) );
 	}
 
 	/**
