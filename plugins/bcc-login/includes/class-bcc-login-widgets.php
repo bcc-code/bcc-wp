@@ -237,6 +237,38 @@ class BCC_Login_Widgets {
             return $html . PHP_EOL;
         } );
 
+        // The JOIN banner: the action's heading, four shortcuts and a card with the signed-in member's status in the
+        // action, made for bcc.no's front page. Optionally with language="en", and fonts="host" when the page loads the
+        // banner's font (Plus Jakarta Sans) itself, instead of the banner loading it from Google Fonts. The same embed
+        // serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token, and the card then
+        // shows no status. For members only, set the block's Block Audience to Members: Logged In also shows it to
+        // signed-in users who aren't members.
+        add_shortcode( 'bcc-join', function ($attributes) {
+            $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
+
+            // The banner has no profile language to fall back to, only its default, Norwegian: so the site's own
+            // language is the last resort here, and a page in a language the widgets have no texts for gets English.
+            $language = trim($attributes['language'] ?? '');
+            if ( $language === '' ) {
+                $language = $this->get_page_language( true );
+            }
+            if ( $language === '' ) {
+                $language = 'en';
+            }
+
+            $html =  '<div id="bcc-join"></div>';
+            $html .= '<script id="script-bcc-join" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+            $html .= 'data-language="' . esc_attr($language) . '" ';
+            // "host" is the only value the banner knows: any other would still load the font from Google Fonts.
+            if ( strtolower(trim($attributes['fonts'] ?? '')) === 'host' ) {
+                $html .= 'data-fonts="host" ';
+            }
+            // This widget has no /widgets/...Js URL.
+            $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/join.js') . '" defer></script>';
+
+            return $html . PHP_EOL;
+        } );
+
         // The new topbar: a bar with the site's own menu and the page's languages, around the tools, the search and
         // the profile menu of the first topbar. A site chooses it in the plugin's settings (Topbar: BCC topbar v2),
         // which adds it to every page with the settings' menus; this shortcode then adds nothing. Without that choice,
