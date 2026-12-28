@@ -40,7 +40,13 @@ class BCC_Login_Client {
         // At 'wp_logout' WordPress has already ended its session and forgotten the user, but the request
         // still carries the login cookie, so the session's tokens can still be found.
         if ( $delete_tokens ) {
-            $this->_vault->delete( wp_get_session_token() );
+            $wp_token = wp_get_session_token();
+            $this->_vault->delete( $wp_token );
+
+            // The browser may still have the access token in its cache, see get_access_token_max_age().
+            if ( '' !== $wp_token && ! headers_sent() ) {
+                header( 'Clear-Site-Data: "cache"' );
+            }
         }
         $this->reset_session();
         $this->clear_has_user_logged_in_previously();
@@ -596,7 +602,7 @@ class BCC_Login_Client {
 
     /**
      * How many seconds the browser may keep the current visitor's access token: an hour at most, and never longer
-     * than the token is valid. 0 if the request isn't for the address of this token, see get_access_token_url().
+     * than the token is valid or the login lasts (the ID token's exp). 0 if the request isn't for the address of this token, see get_access_token_url().
      *
      * @param string $key The key in the request's address.
      * @return int
@@ -606,7 +612,8 @@ class BCC_Login_Client {
         if ( ! $session || ! is_string( $key ) || ! hash_equals( $this->get_access_token_key( $session['access_token'] ), $key ) ) {
             return 0;
         }
-        return max( 0, min( HOUR_IN_SECONDS, (int) ( $session['access_claims']['exp'] ?? 0 ) - time() ) );
+        $expiration = min( (int) ( $session['access_claims']['exp'] ?? 0 ), (int) ( $session['id_claims']['exp'] ?? 0 ) );
+        return max( 0, min( HOUR_IN_SECONDS, $expiration - time() ) );
     }
 
     /** Tells tokens apart in an address, without giving anything of the token away. */
