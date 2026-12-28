@@ -61,7 +61,7 @@ class BCC_Login_Widgets {
         if ( $this->should_show_topbar() ) {
             $body_class[] = 'bcc-widget-topbar';
         }
-        // A theme can make room for the v2's own height (64px, 56px on a phone), or use --bcc-topbar-height
+        // A theme can make room for the v2's own height (56px), or use --bcc-topbar-height
         if ( $this->should_show_topbar_v2() || $this->topbar_v2_on_page ) {
             $body_class[] = 'bcc-widget-topbar-v2';
         }
