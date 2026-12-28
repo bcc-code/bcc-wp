@@ -241,14 +241,19 @@ class BCC_Login_Widgets {
         // action, made for bcc.no's front page. Optionally with language="en", and fonts="host" when the page loads the
         // banner's font (Plus Jakarta Sans) itself, instead of the banner loading it from Google Fonts. The same embed
         // serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token, and the card then
-        // shows no status. For members only, set the block's Block Audience to Logged In or Members.
+        // shows no status. For members only, set the block's Block Audience to Members: Logged In also shows it to
+        // signed-in users who aren't members.
         add_shortcode( 'bcc-join', function ($attributes) {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
-            // Without a language here or one of the page's that the widgets have texts for, the banner shows Norwegian.
+            // The banner has no profile language to fall back to, only its default, Norwegian: so the site's own
+            // language is the last resort here, and a page in a language the widgets have no texts for gets English.
             $language = trim($attributes['language'] ?? '');
             if ( $language === '' ) {
-                $language = $this->get_page_language();
+                $language = $this->get_page_language( true );
+            }
+            if ( $language === '' ) {
+                $language = 'en';
             }
 
             $html =  '<div id="bcc-join"></div>';
