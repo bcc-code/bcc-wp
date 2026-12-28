@@ -582,6 +582,39 @@ class BCC_Login_Client {
     }
 
     /**
+     * The address of the token endpoint for the current visitor's access token, or '' if they have none.
+     *
+     * The browser may keep the endpoint's answer for a while (see get_access_token_max_age()), so the address
+     * differs per token: after a new login, also by someone else, the browser asks again.
+     *
+     * @return string
+     */
+    public function get_access_token_url() {
+        $token = $this->get_current_access_token();
+        return '' === $token ? '' : site_url( '?bcc-login=access-token&v=' . $this->get_access_token_key( $token ) );
+    }
+
+    /**
+     * How many seconds the browser may keep the current visitor's access token: an hour at most, and never longer
+     * than the token is valid. 0 if the request isn't for the address of this token, see get_access_token_url().
+     *
+     * @param string $key The key in the request's address.
+     * @return int
+     */
+    public function get_access_token_max_age( $key ) {
+        $session = $this->get_session();
+        if ( ! $session || ! is_string( $key ) || ! hash_equals( $this->get_access_token_key( $session['access_token'] ), $key ) ) {
+            return 0;
+        }
+        return max( 0, min( HOUR_IN_SECONDS, (int) ( $session['access_claims']['exp'] ?? 0 ) - time() ) );
+    }
+
+    /** Tells tokens apart in an address, without giving anything of the token away. */
+    private function get_access_token_key( $token ) {
+        return substr( wp_hash( 'bcc-login-access-token|' . $token ), 0, 16 );
+    }
+
+    /**
      * The ID token of the current visitor, or '' if their WordPress login has no valid session.
      *
      * @return string

@@ -51,9 +51,9 @@ class BCC_Login_Widgets {
             // In the page's language, as [bcc-ask-ai] is: its texts, its search and its banner. Without one the
             // widgets have texts for, the member's profile language. Not the site's locale, as the v2 takes for its
             // visitors: this bar is only for members, who have a profile language.
-            echo '<script id="script-bcc-topbar" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-language="' . esc_attr( $this->get_page_language() ) . '" data-authentication-type="WebApp" data-authentication-location="' . esc_url( site_url( '?bcc-login=access-token' ) ) . '" src="' . esc_url( $this->settings->widgets_base_url . '/widgets/TopbarJs' ) . '" defer></script>' . PHP_EOL;
+            echo '<script id="script-bcc-topbar" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-language="' . esc_attr( $this->get_page_language() ) . '" ' . $this->sign_in_attributes() . ' src="' . esc_url( $this->settings->widgets_base_url . '/widgets/TopbarJs' ) . '" defer></script>' . PHP_EOL;
         } else if ( $this->should_load_analytics() ) {
-            echo '<script id="script-bcc-analytics" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' data-authentication-type="WebApp" data-authentication-location="' . esc_url( site_url( '?bcc-login=access-token' ) ) . '" src="' . esc_url( $this->settings->widgets_base_url . '/widgets/AnalyticsJs' ) . '" defer></script>' . PHP_EOL;
+            echo '<script id="script-bcc-analytics" '.($this->settings->track_clicks ? "data-click-analytics=true" : "data-click-analytics=false").' '.($this->settings->track_page_interaction ? "data-page-interaction-analytics=true" : "data-page-interaction-analytics=false").' '.($this->settings->track_page_load ? "data-page-load-analytics=true" : "data-page-load-analytics=false").' ' . $this->sign_in_attributes() . ' src="' . esc_url( $this->settings->widgets_base_url . '/widgets/AnalyticsJs' ) . '" defer></script>' . PHP_EOL;
         }
     }
 
@@ -87,6 +87,21 @@ class BCC_Login_Widgets {
         );
     }
 
+    /**
+     * How a widget gets the member's access token: from the token endpoint, at an address of its own for each token,
+     * so that the browser can keep the answer (see BCC_Login_Client::get_access_token_url()). Without a valid session
+     * the widget is told there is no token, instead of asking the endpoint for an empty one on every page.
+     *
+     * @param string $prefix 'data-' for a widget's script, '' for its element.
+     */
+    private function sign_in_attributes( $prefix = 'data-' ) {
+        $url = $this->client->get_access_token_url();
+        if ( '' === $url ) {
+            return $prefix . 'authentication-type="inline-access-token"';
+        }
+        return $prefix . 'authentication-type="WebApp" ' . $prefix . 'authentication-location="' . esc_url( $url ) . '"';
+    }
+
     /** The settings page's choices for the BCC topbar v2, as the shortcode's attributes */
     private function topbar_v2_settings() {
         return array(
@@ -110,7 +125,7 @@ class BCC_Login_Widgets {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
             $html =  '<div id="bcc-calendar-week"></div>';
-            $html .= '<script id="script-bcc-calendar-week" data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" ';
+            $html .= '<script id="script-bcc-calendar-week" ' . $this->sign_in_attributes() . ' ';
             $html .= 'data-language="' . esc_attr( $attributes['language'] ) . '" data-maxdays="' .  esc_attr( $attributes['maxdays'] ) . '" data-maxappointments="' . esc_attr( $attributes['maxappointments'] ) . '" ';
             $html .= 'data-calendars="' . esc_attr( $attributes['calendars'] ) .'" data-fullcalendarurl="' .  esc_attr( wp_kses_bad_protocol( $attributes['fullcalendarurl'] ?? '', wp_allowed_protocols() ) ) . '" ';
             $html .= 'src="'.$this->settings->widgets_base_url.'/widgets/CalendarWeekJs" defer></script>';
@@ -122,7 +137,7 @@ class BCC_Login_Widgets {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
             $html =  '<div id="bcc-calendar-month"></div>';
-            $html .= '<script id="script-bcc-calendar-month" data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" ';
+            $html .= '<script id="script-bcc-calendar-month" ' . $this->sign_in_attributes() . ' ';
             $html .= 'data-language="' . esc_attr( $attributes['language'] ) . '" data-calendars="' . esc_attr( $attributes['calendars'] ) . '" ';
             $html .= 'src="'.$this->settings->widgets_base_url.'/widgets/CalendarMonthJs" defer></script>';
             
@@ -133,7 +148,7 @@ class BCC_Login_Widgets {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
 
             $html = '<div id="bcc-birthday"></div>';
-            $html .= '<script id="script-bcc-birthday" data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" ';
+            $html .= '<script id="script-bcc-birthday" ' . $this->sign_in_attributes() . ' ';
             $html .= 'data-language="' . esc_attr( $attributes['language'] ) . '" data-churchname="' . esc_attr( $attributes['churchname'] ) . '" data-maxdays="' . esc_attr( $attributes['maxdays'] ) . '" ';
             $html .= 'src="'.$this->settings->widgets_base_url.'/widgets/BirthdayJs" defer></script>';
 
@@ -155,7 +170,7 @@ class BCC_Login_Widgets {
                     $html .= '</circle>';
                 $html .= '</svg>';
             $html .= '</div>';
-            $html .= '<script id="script-bcc-map" data-authentication-type="WebApp" data-authentication-location="' . site_url( '?bcc-login=access-token' ) . '" ';
+            $html .= '<script id="script-bcc-map" ';
             $html .= 'data-district="' . esc_attr( $attributes['district'] ?? '' ) . '" data-zoom="' . esc_attr( $attributes['zoom'] ?? '' ) . '" data-lat="' . esc_attr( $attributes['lat'] ?? '' ) . '" data-lng="' . esc_attr( $attributes['lng'] ?? '' ) . '" ';
             $html .= 'src="'.$this->settings->widgets_base_url.'/widgets/MapJs" defer></script>';
 
@@ -163,7 +178,7 @@ class BCC_Login_Widgets {
         } );
 
         add_shortcode( 'bcc-newsfeed-new', function () {
-            $html = '<bcc-newsfeed-new authentication-type="WebApp" authentication-location="' . site_url( '?bcc-login=access-token' ) .'" ';
+            $html = '<bcc-newsfeed-new ' . $this->sign_in_attributes( '' ) . ' ';
             $html .= 'language="' . get_culture() . '"></bcc-newsfeed-new>';
 
             return $html . PHP_EOL;
@@ -178,7 +193,7 @@ class BCC_Login_Widgets {
         } );
 
         // "Fra Skjulte Skatter", optionally with language="en", hide-header="true" and still-pictures="true". The same
-        // embed serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token, and the
+        // embed serves every visitor: a visitor who isn't signed in gets no token (sign_in_attributes()), and the
         // widget then shows its public layout.
         add_shortcode( 'bcc-hidden-treasures-highlights', function ($attributes) {
             $attributes = array_change_key_case((array)$attributes, CASE_LOWER);
@@ -190,7 +205,7 @@ class BCC_Login_Widgets {
             }
 
             $html =  '<div id="bcc-hidden-treasures-highlights"></div>';
-            $html .= '<script id="script-bcc-hidden-treasures-highlights" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+            $html .= '<script id="script-bcc-hidden-treasures-highlights" ' . $this->sign_in_attributes() . ' ';
             $html .= 'data-language="' . esc_attr($language) . '" ';
             // The widget turns its flags on for any value, even "false", so only those that are on here are passed on.
             foreach ( array( 'hide-header', 'still-pictures' ) as $flag ) {
@@ -224,7 +239,7 @@ class BCC_Login_Widgets {
             }
 
             $html =  '<div id="bcc-ask-ai"></div>';
-            $html .= '<script id="script-bcc-ask-ai" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+            $html .= '<script id="script-bcc-ask-ai" ' . $this->sign_in_attributes() . ' ';
             $html .= 'data-language="' . esc_attr($language) . '" ';
             // The site's own example questions, separated by "|", instead of the widget's
             $examples = trim($attributes['examples'] ?? '');
@@ -240,7 +255,7 @@ class BCC_Login_Widgets {
         // The JOIN banner: the action's heading, four shortcuts and a card with the signed-in member's status in the
         // action, made for bcc.no's front page. Optionally with language="en", and fonts="host" when the page loads the
         // banner's font (Plus Jakarta Sans) itself, instead of the banner loading it from Google Fonts. The same embed
-        // serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token, and the card then
+        // serves every visitor: a visitor who isn't signed in gets no token (sign_in_attributes()), and the card then
         // shows no status. For members only, set the block's Block Audience to Members: Logged In also shows it to
         // signed-in users who aren't members.
         add_shortcode( 'bcc-join', function ($attributes) {
@@ -257,7 +272,7 @@ class BCC_Login_Widgets {
             }
 
             $html =  '<div id="bcc-join"></div>';
-            $html .= '<script id="script-bcc-join" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+            $html .= '<script id="script-bcc-join" ' . $this->sign_in_attributes() . ' ';
             $html .= 'data-language="' . esc_attr($language) . '" ';
             // "host" is the only value the banner knows: any other would still load the font from Google Fonts.
             if ( strtolower(trim($attributes['fonts'] ?? '')) === 'host' ) {
@@ -285,7 +300,7 @@ class BCC_Login_Widgets {
         //   attachment id or a path on the site work too); logo="" keeps the BCC logo. logo-href="/en/": where the
         //   site's logo goes instead of the front page.
         //
-        // The same embed serves every visitor: the token endpoint gives a visitor who isn't signed in an empty token,
+        // The same embed serves every visitor: a visitor who isn't signed in gets no token (sign_in_attributes()),
         // and the bar then shows the menu, the languages, the site's search and a sign-in button. The script puts the
         // bar first in <body>, and on a page that also has the first topbar the widget lets this one take its place.
         add_shortcode( 'bcc-topbar-v2', function ($attributes) {
@@ -331,7 +346,7 @@ class BCC_Login_Widgets {
         // alone, which the browser would otherwise decode into the JSON and break it
         $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 
-        $html =  '<script id="script-bcc-topbar-v2" data-authentication-type="WebApp" data-authentication-location="' . esc_url(site_url( '?bcc-login=access-token' )) . '" ';
+        $html =  '<script id="script-bcc-topbar-v2" ' . $this->sign_in_attributes() . ' ';
         // The analytics settings, as on the first topbar
         $html .= 'data-click-analytics="' . ($this->settings->track_clicks ? 'true' : 'false') . '" ';
         $html .= 'data-page-interaction-analytics="' . ($this->settings->track_page_interaction ? 'true' : 'false') . '" ';

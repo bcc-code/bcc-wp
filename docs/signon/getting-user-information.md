@@ -10,6 +10,8 @@ However, it is still possible to access the OIDC `identity token` and `access to
 
 These endpoints are used by the BCC Widgets (such as topbar) to create a personalized experience. They only return the tokens to a browser that is logged in to WordPress, and return an empty response otherwise.
 
+The widgets request the access token at an address with a key for that token (`&v=…`), and only there may the member's browser keep the answer, for up to an hour. Without the key the answer is never kept. For a visitor without a session the widgets don't request a token at all.
+
 To view the contents of these tokens a tool such as  [jwt.io](https://jwt.io) can be used.
 
 ## In PHP (themes and plugins)
