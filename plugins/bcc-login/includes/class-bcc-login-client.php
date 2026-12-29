@@ -27,6 +27,8 @@ class BCC_Login_Client {
 
         // WP Engine doesn't cache pages with wordpress_* cookie set
         setcookie('wordpress_nocache', 'true');
+        // The browser may come straight here with the cookie of a login that has ended, and the next one replaces it
+        $this->clear_browser_cache( wp_get_session_token() );
         wp_redirect( $auth_url );
         exit;
     }
@@ -44,13 +46,23 @@ class BCC_Login_Client {
             $this->_vault->delete( $wp_token );
         }
 
-        // The browser may still have the access token in its cache, see get_access_token_max_age(). Also when the
-        // tokens are kept: login.bcc.no may have ended the session, and this is the first answer to the browser since.
+        // Also when the tokens are kept: login.bcc.no may have ended the session, and this is the first answer to
+        // the browser since.
+        $this->clear_browser_cache( $wp_token );
+        $this->reset_session();
+        $this->clear_has_user_logged_in_previously();
+    }
+
+    /**
+     * Clears the browser's cache of the site, which may still have the access token of the login in the request's
+     * cookie, see get_access_token_max_age().
+     *
+     * @param string $wp_token The session token from the login cookie, '' if there is none.
+     */
+    private function clear_browser_cache( $wp_token ) {
         if ( '' !== $wp_token && ! headers_sent() ) {
             header( 'Clear-Site-Data: "cache"' );
         }
-        $this->reset_session();
-        $this->clear_has_user_logged_in_previously();
     }
 
     /**
