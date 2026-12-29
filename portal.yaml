@@ -1,0 +1,8 @@
+version: 1
+items:
+  - path: libraries/wordpress
+    title: WordPress plugin
+    summary: BCC login for WordPress
+    owner: to-be-confirmed   # your team, as in org-bcc-it-<team>; the portal refuses this placeholder
+    visibility: public
+    docs: docs
