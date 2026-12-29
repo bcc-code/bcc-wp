@@ -92,10 +92,16 @@ class BCC_Login_Widgets {
      * so that the browser can keep the answer (see BCC_Login_Client::get_access_token_url()). Without a valid session
      * the widget is told there is no token, instead of asking the endpoint for an empty one on every page.
      *
+     * A REST request without a nonce has no user, even when a signed-in member's browser sends it. What it renders
+     * asks the endpoint, which does know the member.
+     *
      * @param string $prefix 'data-' for a widget's script, '' for its element.
      */
     private function sign_in_attributes( $prefix = 'data-' ) {
         $url = $this->client->get_access_token_url();
+        if ( '' === $url && defined( 'REST_REQUEST' ) && REST_REQUEST ) {
+            $url = site_url( '?bcc-login=access-token' );
+        }
         if ( '' === $url ) {
             return $prefix . 'authentication-type="inline-access-token"';
         }
