@@ -10,6 +10,10 @@ However, it is still possible to access the OIDC `identity token` and `access to
 
 These endpoints are used by the BCC Widgets (such as topbar) to create a personalized experience. They only return the tokens to a browser that is logged in to WordPress, and return an empty response otherwise.
 
+The widgets request the access token at an address with a key for that token (`&v=…`), and only there may the member's browser keep the answer, for up to an hour. Logging out on the site clears the browser's cache of the site, and with it the token. After a logout that starts at login.bcc.no, that happens when the browser next opens a page of the site (not wp-admin) or starts a login. When WordPress ends the session of another browser ("Log out everywhere else", or a new password), that browser's cache is only cleared when it starts a login. Until then the token can stay in it, for up to an hour. On a network whose sites share a login between different hosts, the answer is never kept, as logging out on one host can't clear the cache of another. Without the key the answer is never kept. For a visitor without a session the widgets don't request a token at all.
+
+The page itself therefore says whether the visitor is signed in. A cache of pages, or of parts of them (such as a theme that stores its header or the output of a shortcode), must skip visitors who are logged in to WordPress. Otherwise a member can get a visitor's copy, and the widgets on it treat them as signed out.
+
 To view the contents of these tokens a tool such as  [jwt.io](https://jwt.io) can be used.
 
 ## In PHP (themes and plugins)

@@ -27,6 +27,8 @@ class BCC_Login_Client {
 
         // WP Engine doesn't cache pages with wordpress_* cookie set
         setcookie('wordpress_nocache', 'true');
+        // The browser may come straight here with the cookie of a login that has ended, and the next one replaces it
+        $this->clear_browser_cache( wp_get_session_token() );
         wp_redirect( $auth_url );
         exit;
     }
@@ -39,11 +41,28 @@ class BCC_Login_Client {
     function end_login( $delete_tokens = true ) {
         // At 'wp_logout' WordPress has already ended its session and forgotten the user, but the request
         // still carries the login cookie, so the session's tokens can still be found.
+        $wp_token = wp_get_session_token();
         if ( $delete_tokens ) {
-            $this->_vault->delete( wp_get_session_token() );
+            $this->_vault->delete( $wp_token );
         }
+
+        // Also when the tokens are kept: login.bcc.no may have ended the session, and this is the first answer to
+        // the browser since.
+        $this->clear_browser_cache( $wp_token );
         $this->reset_session();
         $this->clear_has_user_logged_in_previously();
+    }
+
+    /**
+     * Clears the browser's cache of the site, which may still have the access token of the login in the request's
+     * cookie, see get_access_token_max_age().
+     *
+     * @param string $wp_token The session token from the login cookie, '' if there is none.
+     */
+    private function clear_browser_cache( $wp_token ) {
+        if ( '' !== $wp_token && ! headers_sent() ) {
+            header( 'Clear-Site-Data: "cache"' );
+        }
     }
 
     /**
@@ -579,6 +598,54 @@ class BCC_Login_Client {
     public function get_current_access_token() {
         $session = $this->get_session();
         return $session ? $session['access_token'] : '';
+    }
+
+    /**
+     * The address of the token endpoint for the current visitor's access token, or '' if they have none.
+     *
+     * The browser may keep the endpoint's answer for a while (see get_access_token_max_age()), so the address
+     * differs per token: after a new login, also by someone else, the browser asks again.
+     *
+     * @return string
+     */
+    public function get_access_token_url() {
+        $token = $this->get_current_access_token();
+        return '' === $token ? '' : site_url( '?bcc-login=access-token&v=' . $this->get_access_token_key( $token ) );
+    }
+
+    /**
+     * How many seconds the browser may keep the current visitor's access token: an hour at most, and never longer
+     * than the token is valid or the login lasts (the ID token's exp). 0 if the request isn't for the address of
+     * this token, see get_access_token_url(), or if logging out couldn't clear every copy, see
+     * is_login_shared_between_hosts().
+     *
+     * @param string $key The key in the request's address.
+     * @return int
+     */
+    public function get_access_token_max_age( $key ) {
+        $session = $this->get_session();
+        if ( ! $session || ! is_string( $key ) || ! hash_equals( $this->get_access_token_key( $session['access_token'] ), $key ) ) {
+            return 0;
+        }
+        if ( $this->is_login_shared_between_hosts() ) {
+            return 0;
+        }
+        $expiration = min( (int) ( $session['access_claims']['exp'] ?? 0 ), (int) ( $session['id_claims']['exp'] ?? 0 ) );
+        return max( 0, min( HOUR_IN_SECONDS, $expiration - time() ) );
+    }
+
+    /**
+     * Whether a login on this site also counts on sites of the network with another host. Logging out then ends it
+     * on all of them, but can only clear the browser's cache of the host it happens on.
+     */
+    private function is_login_shared_between_hosts() {
+        return is_multisite() && COOKIE_DOMAIN
+            && get_sites( array( 'domain__not_in' => array( get_site()->domain ), 'count' => true ) ) > 0;
+    }
+
+    /** Tells tokens apart in an address, without giving anything of the token away. */
+    private function get_access_token_key( $token ) {
+        return substr( wp_hash( 'bcc-login-access-token|' . $token ), 0, 16 );
     }
 
     /**
