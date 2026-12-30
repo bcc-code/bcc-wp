@@ -225,11 +225,13 @@ class BCC_Login_Widgets {
             return $html . PHP_EOL;
         } );
 
-        // "Hva lurer du på?": a greeting and a field for a question, which the topbar's search answers on its AI tab.
-        // Optionally with language="en" and examples="A first question?|A second question?". Only where a topbar
-        // shows its search to a signed-in member (member_has_topbar_search()): the first, the BCC topbar v2 chosen in
-        // the settings, or [bcc-topbar-v2] earlier on the page. The widget hands the question to it, and has nothing
-        // for a visitor who isn't signed in.
+        // "Hva lurer du på?": a greeting and a field for a question, answered under the field as the topbar's search
+        // answers it on its AI tab. Optionally with language="en", examples="A first question?|A second question?",
+        // and hide-header="true", hide-examples="true" and hide-disclaimer="true" for a page that builds those parts
+        // itself around the field. Only where a topbar shows its search to a signed-in member
+        // (member_has_topbar_search()): the first, the BCC topbar v2 chosen in the settings, or [bcc-topbar-v2]
+        // earlier on the page. The widget logs through the topbar's analytics, and has nothing for a visitor who isn't
+        // signed in.
         add_shortcode( 'bcc-ask-ai', function ($attributes) {
             if ( ! $this->member_has_topbar_search() ) {
                 return '';
@@ -251,6 +253,13 @@ class BCC_Login_Widgets {
             $examples = trim($attributes['examples'] ?? '');
             if ( $examples !== '' ) {
                 $html .= 'data-examples="' . esc_attr($examples) . '" ';
+            }
+            // The parts the page shows itself. Only those that are on here are passed on: the widget hides a part for
+            // any value but "false", so an editor's hide-header="no" must not reach it.
+            foreach ( array( 'hide-header', 'hide-examples', 'hide-disclaimer' ) as $flag ) {
+                if ( filter_var($attributes[$flag] ?? false, FILTER_VALIDATE_BOOLEAN) ) {
+                    $html .= 'data-' . $flag . '="true" ';
+                }
             }
             // This widget has no /widgets/...Js URL.
             $html .= 'src="' . esc_url($this->settings->widgets_base_url . '/scripts/ask-ai.js') . '" defer></script>';
