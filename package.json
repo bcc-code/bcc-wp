@@ -9,7 +9,7 @@
     "build": "yarn workspace bcc-login build"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@wordpress/scripts": "^37.2.0",
     "yarn": "^1.22.19"
   },
