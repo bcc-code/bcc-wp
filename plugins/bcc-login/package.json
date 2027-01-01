@@ -27,6 +27,6 @@
 		"primereact": "^10.9.9"
 	},
 	"devDependencies": {
-		"@wordpress/scripts": "^37.2.0"
+		"@wordpress/scripts": "^38.0.1"
 	}
 }
