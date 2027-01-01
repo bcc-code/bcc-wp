@@ -80,7 +80,7 @@ jobs:
     # PHP is pinned as well: it decides which Psalm 6.x Composer picks, and on the runner's PHP 8.3.6
     # that is 6.5.0, which refuses to run below PHP 8.3.16.
     - name: Set up PHP
-      uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
       with:
         php-version: '8.4'
         coverage: none
