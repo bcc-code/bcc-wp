@@ -23,7 +23,7 @@
 		"build": "wp-scripts build"
 	},
 	"dependencies": {
-		"primeicons": "^8.0.2",
+		"primeicons": "^8.1.0",
 		"primereact": "^10.9.9"
 	},
 	"devDependencies": {
